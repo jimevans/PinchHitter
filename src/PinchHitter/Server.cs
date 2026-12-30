@@ -573,6 +573,11 @@ public class Server : IAsyncDisposable
             {
                 break;
             }
+            catch (InvalidOperationException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The listener was stopped after the loop checked for cancellation, but before it began to accept.
+                break;
+            }
             finally
             {
                 socket?.Dispose();

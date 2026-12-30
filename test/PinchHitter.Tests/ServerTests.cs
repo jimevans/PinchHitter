@@ -266,6 +266,18 @@ public class ServerTests
     }
 
     [Test]
+    public async Task TestCanStopServerThatIsAboutToAcceptConnection()
+    {
+        await using HeldAcceptTestServer server = new();
+        await server.StartAsync();
+
+        // StopAsync has stopped the listener by the time it returns its task, and then waits for the accept loop.
+        Task stopTask = server.StopAsync();
+        server.ReleaseAccept();
+        await stopTask.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    [Test]
     public async Task TestStopAsyncAwaitsConnectionTeardown()
     {
         await using Server server = new();
@@ -1865,6 +1877,25 @@ public class ServerTests
             }
 
             throw new InvalidOperationException("No exception specified to throw in AcceptSocketAsync.");
+        }
+    }
+
+    /// <summary>
+    /// Holds the accept loop just before it calls the listener.
+    /// </summary>
+    private class HeldAcceptTestServer : Server
+    {
+        private readonly TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void ReleaseAccept()
+        {
+            this.released.TrySetResult();
+        }
+
+        protected override async Task<Socket> AcceptSocketAsync()
+        {
+            await this.released.Task;
+            return await base.AcceptSocketAsync();
         }
     }
 }
