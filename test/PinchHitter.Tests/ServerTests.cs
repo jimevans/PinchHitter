@@ -905,6 +905,64 @@ public class ServerTests
     }
 
     [Fact]
+    public async Task TestServerCanReceiveFragmentedWebSocketMessages()
+    {
+        await using Server server = new();
+        await server.StartAsync();
+        using ClientWebSocket socket = new();
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
+
+        ConcurrentQueue<(string Data, int ByteCount)> received = [];
+        SemaphoreSlim receivedEvent = new(0);
+        server.OnDataReceived.AddObserver((e) =>
+        {
+            received.Enqueue((e.Data, e.ByteCount));
+            receivedEvent.Release();
+        });
+
+        // The two bytes of the last character are in different frames.
+        await SendAsync("one "u8.ToArray(), WebSocketMessageType.Text, false);
+        await SendAsync([.. "two "u8, 0xC3], WebSocketMessageType.Text, false);
+        await SendAsync([0xA9], WebSocketMessageType.Text, true);
+        await SendAsync([1, 2], WebSocketMessageType.Binary, false);
+        await SendAsync([3], WebSocketMessageType.Binary, true);
+        await SendAsync("three"u8.ToArray(), WebSocketMessageType.Text, true);
+        await receivedEvent.WaitForSignalAsync();
+        await receivedEvent.WaitForSignalAsync();
+
+        // Each frame has a header of 6 bytes.
+        Assert.Equal([("one two \u00e9", 28), ("three", 11)], received);
+
+        Task SendAsync(byte[] data, WebSocketMessageType type, bool isEnd) => socket.SendAsync(data, type, isEnd, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task TestServerCanReceiveControlFrameWithinFragmentedWebSocketMessage()
+    {
+        await using Server server = new();
+        await server.StartAsync();
+        using TcpClient client = await ConnectRawWebSocketAsync(server);
+        TaskCompletionSource<string> received = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.OnDataReceived.AddObserver((e) => { received.TrySetResult(e.Data); });
+        await client.GetStream().WriteAsync(BuildFrames((0x01, "one "), (0x8A, "pong"), (0x80, "two")), TestContext.Current.CancellationToken);
+        Assert.Equal("one two", await received.Task.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData(0x81, 0x80)]
+    [InlineData(0x01, 0x81)]
+    [InlineData(0x01, 0x82)]
+    public async Task TestServerClosesConnectionWhenWebSocketFramesAreOutOfOrder(byte firstFrame, byte secondFrame)
+    {
+        await using Server server = new();
+        await server.StartAsync();
+        using TcpClient client = await ConnectRawWebSocketAsync(server);
+        await client.GetStream().WriteAsync(BuildFrames((firstFrame, "one"), (secondFrame, "two")), TestContext.Current.CancellationToken);
+        int bytesRead = await client.GetStream().ReadAsync(new byte[1], TestContext.Current.CancellationToken).AsTask().WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        Assert.Equal(0, bytesRead);
+    }
+
+    [Fact]
     public async Task TestServerCanReceiveDataFromMultipleSimultaneousConnections()
     {
         await using Server server = new();
@@ -2002,6 +2060,22 @@ public class ServerTests
         Assert.Equal("Client connected", logWhenDataSent[0]);
         Assert.StartsWith("RECV", logWhenDataSent[1]);
         Assert.StartsWith("SEND", logWhenDataSent[2]);
+    }
+
+    private static byte[] BuildFrames(params (byte FirstByte, string Payload)[] frames) =>
+        [.. frames.SelectMany(frame => WebSocketFrameTests.BuildMaskedFrame(frame.FirstByte, Encoding.UTF8.GetBytes(frame.Payload), [0x12, 0x34, 0x56, 0x78]))];
+
+    /// <summary>
+    /// Connects a client for which a test provides the WebSocket frames, and completes the handshake.
+    /// </summary>
+    private static async Task<TcpClient> ConnectRawWebSocketAsync(Server server)
+    {
+        TcpClient client = new() { NoDelay = true };
+        await client.ConnectAsync("127.0.0.1", server.Port, TestContext.Current.CancellationToken);
+        string request = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        await ExchangeAsync(client, request, "\r\n\r\n");
+        return client;
     }
 
     private static Task<string> ExchangeAsync(TcpClient client, string data, string expectedEnd) => ExchangeAsync(client, Encoding.UTF8.GetBytes(data), expectedEnd);

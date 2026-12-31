@@ -161,6 +161,31 @@ public class WebSocketFrameTests
         Assert.Throws<ArgumentException>("opcode", () => WebSocketFrame.Encode(payload, WebSocketOpcodeType.Ping));
     }
 
+    [Theory]
+    [InlineData(0x01, WebSocketOpcodeType.Text, false)]
+    [InlineData(0x00, WebSocketOpcodeType.Fragment, false)]
+    [InlineData(0x80, WebSocketOpcodeType.Fragment, true)]
+    [InlineData(0x81, WebSocketOpcodeType.Text, true)]
+    public void TestCanDecodeFrameOfFragmentedMessage(byte firstByte, WebSocketOpcodeType opcode, bool isFinal)
+    {
+        byte[] buffer = BuildMaskedFrame(firstByte, Encoding.UTF8.GetBytes("hello"), [0x12, 0x34, 0x56, 0x78]);
+        WebSocketFrame frame = WebSocketFrame.Decode(buffer);
+        WebSocketFrameHeader header = WebSocketFrameHeader.Decode(buffer);
+        Assert.Multiple(
+            () => Assert.Equal(opcode, frame.Opcode),
+            () => Assert.Equal(isFinal, frame.IsFinal),
+            () => Assert.Equal("hello", Encoding.UTF8.GetString(frame.Data)),
+            () => Assert.Equal(isFinal, header.IsFinal),
+            () => Assert.Equal([firstByte, 5], header.ToByteArray()));
+    }
+
+    [Fact]
+    public void TestEncodedFrameIsFinal()
+    {
+        Assert.True(WebSocketFrame.Encode([0x01]).IsFinal);
+        Assert.True(WebSocketFrameHeader.Create(WebSocketOpcodeType.Text, 1).IsFinal);
+    }
+
     [Fact]
     public void TestCanDecodeShortMaskedTextFrame()
     {
@@ -291,7 +316,7 @@ public class WebSocketFrameTests
     /// Builds a masked WebSocket frame in client-to-server wire format.
     /// The length encoding is chosen automatically based on payload size.
     /// </summary>
-    private static byte[] BuildMaskedFrame(byte firstByte, byte[] payload, byte[] mask)
+    internal static byte[] BuildMaskedFrame(byte firstByte, byte[] payload, byte[] mask)
     {
         List<byte> frame = [firstByte];
 

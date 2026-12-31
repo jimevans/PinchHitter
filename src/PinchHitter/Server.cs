@@ -76,6 +76,8 @@ public class Server : IAsyncDisposable
     /// For HTTP/2 connections, this event is raised once for each complete request, with data that represents
     /// the request in the style of HTTP/1.1. This is not the data received from the client, which is binary.
     /// Requests are processed concurrently, so observers can be called concurrently for a single connection.
+    /// For WebSocket connections, this event is raised once for each complete text message, even if the client
+    /// sent it in several frames. It is not raised for binary messages.
     /// </remarks>
     public ServerObservableEvent<ServerDataReceivedEventArgs> OnDataReceived => this.onServerDataReceivedEvent;
 

@@ -15,7 +15,7 @@ public record WebSocketFrameHeader
 {
     private const int MinimumHeaderLength = 2;
     private const byte OpcodeMask = 0x0F;
-    private const byte ParityBit = 0x80;
+    private const byte FinalFrameBit = 0x80;
     private const byte MessageLengthMask = 0x7F;
     private const int MaskKeyLength = 4;
 
@@ -39,6 +39,11 @@ public record WebSocketFrameHeader
     /// Gets the opcode for this frame, which indicates the type of data contained in the frame.
     /// </summary>
     public WebSocketOpcodeType Opcode { get; private set; }
+
+    /// <summary>
+    /// Gets a value indicating whether this frame is the last, or only, frame of a message.
+    /// </summary>
+    public bool IsFinal { get; private set; }
 
     /// <summary>
     /// Gets a value indicating whether the header is complete.
@@ -83,6 +88,7 @@ public record WebSocketFrameHeader
         return new WebSocketFrameHeader
         {
             Opcode = opcode,
+            IsFinal = true,
             IsHeaderComplete = true,
             KeyStartOffset = 0,
             PayloadStartOffset = payloadStartOffset,
@@ -131,6 +137,7 @@ public record WebSocketFrameHeader
         return new WebSocketFrameHeader
         {
             Opcode = opcode,
+            IsFinal = (buffer[0] & FinalFrameBit) != 0,
             IsHeaderComplete = isHeaderComplete,
             KeyStartOffset = keyOffset,
             PayloadStartOffset = payloadStartOffset,
@@ -144,7 +151,7 @@ public record WebSocketFrameHeader
     /// <returns>The byte array containing the encoded header.</returns>
     public byte[] ToByteArray()
     {
-        byte opcodeByte = Convert.ToByte(Convert.ToByte(this.Opcode) | ParityBit);
+        byte opcodeByte = Convert.ToByte(Convert.ToByte(this.Opcode) | (this.IsFinal ? FinalFrameBit : 0));
         byte[] headerBytes;
         if (this.PayloadLength <= MessageLengthIndicatorSingleByte)
         {
