@@ -92,6 +92,22 @@ public class HttpRequestTests
         Assert.True(request.IsWebSocketHandshakeRequest);
     }
 
+    [Theory]
+    [InlineData("Connection: keep-alive, Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: key", true)]
+    [InlineData("Connection: keep-alive\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: key", true)]
+    [InlineData("connection: UPGRADE\r\nupgrade: h2c,WebSocket\r\nsec-websocket-key: key", true)]
+    [InlineData("Connection: keep-alive\r\nUpgrade: websocket\r\nSec-WebSocket-Key: key", false)]
+    [InlineData("Connection: NotUpgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: key", false)]
+    [InlineData("Connection: Upgrade\r\nUpgrade: h2c\r\nSec-WebSocket-Key: key", false)]
+    [InlineData("Connection: Upgrade\r\nSec-WebSocket-Key: key", false)]
+    [InlineData("Connection: Upgrade\r\nUpgrade: websocket", false)]
+    public void TestDetectsWebSocketHandshakeRequestFromHeaderTokens(string headers, bool isHandshake)
+    {
+        bool parsed = HttpRequest.TryParse($"GET / HTTP/1.1\r\nHost: example.com\r\n{headers}\r\n\r\n", out HttpRequest request);
+        Assert.True(parsed);
+        Assert.Equal(isHandshake, request.IsWebSocketHandshakeRequest);
+    }
+
     [Fact]
     public void TestNoHostHeaderFailsToParse()
     {
