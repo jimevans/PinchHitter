@@ -18,19 +18,18 @@ public class ServerObservableEventTests
     public async Task TestCanExecuteEventHandlersAsynchronously()
     {
         Task? eventTask = null;
-        ManualResetEvent syncEvent = new(false);
+        SemaphoreSlim syncEvent = new(0);
         TestEventSource testEventSource = new();
         ServerEventObserver<TestObservableEventArgs> handler = testEventSource.TestObservableEvent.AddObserver((TestObservableEventArgs e) =>
         {
             TaskCompletionSource taskCompletionSource = new();
             eventTask = taskCompletionSource.Task;
             taskCompletionSource.SetResult();
-            syncEvent.Set();
+            syncEvent.Release();
         }, ServerObservableEventHandlerOptions.RunHandlerAsynchronously);
 
         await testEventSource.RaiseTestEventAsync("myValue");
-        bool eventSet = syncEvent.WaitOne(TimeSpan.FromMilliseconds(100));
-        Assert.That(eventSet, Is.True);
+        await syncEvent.WaitForSignalAsync();
         await eventTask!;
         Assert.That(eventTask!.IsCompletedSuccessfully, Is.True);
     }

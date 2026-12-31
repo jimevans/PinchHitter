@@ -235,6 +235,11 @@ internal class ClientConnection
             // IO exceptions can occur when the client disconnects unexpectedly.
             // They are unrecoverable, so we do not attempt to continue receiving.
         }
+        catch (ObjectDisposedException) when (this.cancellationTokenSource.IsCancellationRequested)
+        {
+            // Stopping the connection closes the stream. If that happens while a message is
+            // being processed, the next use of the stream finds it already disposed.
+        }
 
         this.clientStream.Dispose();
         this.receiveEndedTaskCompletionSource.TrySetResult(true);
