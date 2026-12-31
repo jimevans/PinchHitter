@@ -14,6 +14,8 @@ using PinchHitter.Internal;
 /// </summary>
 public abstract class HttpRequestHandler
 {
+    private static readonly string ServerHeaderValue = $"PinchHitter/{typeof(HttpRequestHandler).Assembly.GetName().Version!.ToString(3)}";
+
     private readonly ServerObservableEventSource<RequestHandlingEventArgs> onRequestHandlingEvent = new();
     private readonly ServerObservableEventSource<RequestHandledEventArgs> onRequestHandledEvent = new();
     private readonly byte[] data;
@@ -96,7 +98,7 @@ public abstract class HttpRequestHandler
     protected void AddStandardResponseHeaders(HttpResponse response)
     {
         response.Headers["Connection"] = new List<string>() { "keep-alive" };
-        response.Headers["Server"] = new List<string>() { "PinchHitter/0.1 .NETStandard/2.0" };
+        response.Headers["Server"] = new List<string>() { ServerHeaderValue };
         response.Headers["Date"] = new List<string>() { DateTime.UtcNow.ToString("ddd, dd MMM yyyy HH:mm:ss 'GMT'") };
         response.Headers["Content-Type"] = new List<string>() { this.mimeType };
         response.Headers["Content-Length"] = new List<string>() { response.BodyContentBytes.Length.ToString() };
