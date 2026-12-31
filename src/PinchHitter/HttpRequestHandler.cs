@@ -61,6 +61,11 @@ public abstract class HttpRequestHandler
         await this.onRequestHandlingEvent.NotifyObserversAsync(new RequestHandlingEventArgs(connectionId, request)).ConfigureAwait(false);
         HttpResponse response = await this.ProcessRequestAsync(request).ConfigureAwait(false);
 
+        if (request.IsConnectionCloseRequested)
+        {
+            response.Headers["Connection"] = new List<string>() { "close" };
+        }
+
         // The version of the response applies only to HTTP/1.1, where it is part of what is sent.
         string httpVersion = request.HttpVersion == Http2MessageConverter.HttpVersion ? request.HttpVersion : response.HttpVersion;
         await this.onRequestHandledEvent.NotifyObserversAsync(new RequestHandledEventArgs(connectionId, response, httpVersion)).ConfigureAwait(false);
