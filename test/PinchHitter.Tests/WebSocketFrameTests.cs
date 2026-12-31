@@ -179,6 +179,23 @@ public class WebSocketFrameTests
             () => Assert.Equal([firstByte, 5], header.ToByteArray()));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(125)]
+    public void TestCanEncodePongFrame(int length)
+    {
+        byte[] payload = [.. Enumerable.Repeat((byte)0x01, length)];
+        WebSocketFrame frame = WebSocketFrame.Encode(payload, WebSocketOpcodeType.Pong);
+        Assert.Equal(WebSocketOpcodeType.Pong, frame.Opcode);
+        Assert.Equal([0x8A, (byte)length, .. payload], frame.Data);
+    }
+
+    [Fact]
+    public void TestEncodePongFrameWithTooMuchDataThrows()
+    {
+        Assert.Throws<ArgumentException>("data", () => WebSocketFrame.Encode(new byte[126], WebSocketOpcodeType.Pong));
+    }
+
     [Fact]
     public void TestEncodedFrameIsFinal()
     {

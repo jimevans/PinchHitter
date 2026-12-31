@@ -17,6 +17,10 @@ internal class ClientConnection
     private readonly object stateLock = new();
     private readonly CancellationTokenSource cancellationTokenSource = new();
     private readonly Stream clientStream;
+
+    // Data can be sent at any time, including while the receive loop answers a WebSocket ping, but
+    // the stream does not necessarily support more than one write at a time.
+    private readonly SemaphoreSlim writeLock = new(1, 1);
     private readonly string connectionId = Guid.NewGuid().ToString();
     private readonly int bufferSize;
     private readonly HttpRequestProcessor httpProcessor;
@@ -194,8 +198,7 @@ internal class ClientConnection
             throw new PinchHitterException($"Cannot send data directly to connection ID {this.connectionId}, because it uses HTTP/2");
         }
 
-        await this.clientStream.WriteAsync(data, 0, data.Length).ConfigureAwait(false);
-        await this.clientStream.FlushAsync().ConfigureAwait(false);
+        await this.WriteAsync(data).ConfigureAwait(false);
         await this.NotifyDataSentAsync(data).ConfigureAwait(false);
     }
 
@@ -223,6 +226,20 @@ internal class ClientConnection
 
         frameLength = Convert.ToInt32(totalFrameLength);
         return true;
+    }
+
+    private async Task WriteAsync(byte[] data)
+    {
+        await this.writeLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await this.clientStream.WriteAsync(data, 0, data.Length).ConfigureAwait(false);
+            await this.clientStream.FlushAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            this.writeLock.Release();
+        }
     }
 
     private async Task LogMessageAsync(string message)
@@ -445,11 +462,20 @@ internal class ClientConnection
     {
         await this.LogMessageAsync($"RECV {frameData.Length} bytes").ConfigureAwait(false);
 
-        // Note: We do not handle ping and pong frames.
+        // Note: We never send pings, so there is nothing to do for pong frames.
         WebSocketFrame frame = WebSocketFrame.Decode(frameData);
         if (frame.Opcode is WebSocketOpcodeType.Text or WebSocketOpcodeType.Binary or WebSocketOpcodeType.Fragment)
         {
             await this.ProcessWebSocketDataFrameAsync(frame, frameData.Length).ConfigureAwait(false);
+        }
+
+        if (frame.Opcode == WebSocketOpcodeType.Ping)
+        {
+            // Clients decide when to send pings, so we purposefully only log the answer. Notifying of
+            // data being sent would surprise observers that expect only the data they asked to send.
+            byte[] pong = WebSocketFrame.Encode(frame.Data, WebSocketOpcodeType.Pong).Data;
+            await this.WriteAsync(pong).ConfigureAwait(false);
+            await this.LogMessageAsync($"SEND {pong.Length} bytes").ConfigureAwait(false);
         }
 
         if (frame.Opcode == WebSocketOpcodeType.Close)
