@@ -216,7 +216,6 @@ internal class ClientConnection
 
     private async Task ReceiveDataAsync()
     {
-        await this.onStartingEvent.NotifyObserversAsync(new ClientConnectionEventArgs(this.connectionId)).ConfigureAwait(false);
         byte[] buffer = new byte[this.bufferSize];
         List<byte> pending = [];
 
@@ -225,6 +224,7 @@ internal class ClientConnection
         bool isProtocolKnown = this.protocols == HttpProtocols.Http1;
         try
         {
+            await this.onStartingEvent.NotifyObserversAsync(new ClientConnectionEventArgs(this.connectionId)).ConfigureAwait(false);
             while (true)
             {
                 // Blocks until at least one byte is received or the connection is closed.
@@ -313,6 +313,12 @@ internal class ClientConnection
             // Stopping the connection closes the stream. If that happens while a message is
             // being processed, the next use of the stream finds it already disposed.
         }
+        catch (Exception e)
+        {
+            // This is most likely an error in an observer of an event. The client could be left waiting
+            // indefinitely if the connection remained open, so report the error and close it.
+            await this.LogMessageAsync($"Closing connection after an error: {e.Message}").ConfigureAwait(false);
+        }
 
         this.clientStream.Dispose();
         if (this.http2Session is not null)
@@ -342,7 +348,20 @@ internal class ClientConnection
             string rawRequest = Encoding.UTF8.GetString(buffer, 0, receivedLength);
             await this.NotifyDataReceivedAsync(receivedLength, rawRequest).ConfigureAwait(false);
             _ = HttpRequest.TryParse(rawRequest, out HttpRequest request);
-            HttpResponse response = await this.httpProcessor.ProcessRequestAsync(this.connectionId, request).ConfigureAwait(false);
+            HttpResponse response;
+            try
+            {
+                response = await this.httpProcessor.ProcessRequestAsync(this.connectionId, request).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                // An error in a request handler, of any kind, must not leave the client without a response.
+                await this.LogMessageAsync($"HTTP/1.1 request failed: {e.Message}").ConfigureAwait(false);
+                response = await new InternalServerErrorRequestHandler().HandleRequestAsync(this.connectionId, request).ConfigureAwait(false);
+                await this.SendDataAsync(response.ToByteArray()).ConfigureAwait(false);
+                return;
+            }
+
             if (request.IsWebSocketHandshakeRequest)
             {
                 this.State = WebSocketState.Connecting;
