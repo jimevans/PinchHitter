@@ -414,7 +414,17 @@ internal sealed class Http2Session
             byte[] rawRequest = [.. Encoding.UTF8.GetBytes(stream.RequestHead), .. stream.RequestBody];
             await this.onRequestReceived(rawRequest).ConfigureAwait(false);
             _ = HttpRequest.TryParse(Encoding.UTF8.GetString(rawRequest), out HttpRequest request);
-            HttpResponse response = await this.httpProcessor.ProcessRequestAsync(this.connectionId, request).ConfigureAwait(false);
+            HttpResponse response;
+            try
+            {
+                response = await this.httpProcessor.ProcessRequestAsync(this.connectionId, request).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                // An error in a request handler has the same result as it does for HTTP/1.1.
+                await this.onLogMessage($"HTTP/2 request failed: {e.Message}").ConfigureAwait(false);
+                response = await new InternalServerErrorRequestHandler().HandleRequestAsync(this.connectionId, request).ConfigureAwait(false);
+            }
 
             // The response to a HEAD request describes a body, but does not include it.
             byte[] body = request.Method == HttpRequestMethod.Head ? [] : response.BodyContentBytes.ToArray();
@@ -430,8 +440,8 @@ internal sealed class Http2Session
         }
         catch (Exception e)
         {
-            // An error in a request handler, or in an observer of an event, affects only this request.
-            await this.onLogMessage($"HTTP/2 request failed: {e.Message}").ConfigureAwait(false);
+            // This is most likely an error in an observer of an event. It affects only this request.
+            await this.onLogMessage($"Closing HTTP/2 stream after an error: {e.Message}").ConfigureAwait(false);
             if (this.CloseStream(stream.Id))
             {
                 await this.SendFramesAsync(Http2Frame.FromInt32(Http2FrameType.ResetStream, stream.Id, (int)Http2ErrorCode.InternalError)).ConfigureAwait(false);

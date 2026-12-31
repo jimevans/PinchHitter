@@ -604,35 +604,70 @@ public class Http2Tests
         Assert.Empty(responses);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task TestServerResetsStreamWhenHandlerFails(bool isCanceledByClient)
+    [Fact]
+    public async Task TestServerRespondsWithErrorWhenHttp2HandlerThrows()
     {
         await using Server server = await StartServerAsync();
         using HeldRequestHandler handler = new() { Exception = new InvalidOperationException("Simulated failure") };
+        handler.Release();
         server.RegisterHandler("/fail", handler);
         server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
-        using Http2TestClient client = await ConnectAsync(server, CreateRequestFrame(1, "GET", "/fail"));
-        await handler.WaitForRequestAsync();
-        if (isCanceledByClient)
-        {
-            await client.SendAsync(CreateFrame(ResetStream, 0, 1, ToBytes(8)));
-            await client.WaitUntilProcessedAsync();
-        }
+        ConcurrentQueue<string> connectionIds = [];
+        server.OnClientConnected.AddObserver(e => connectionIds.Enqueue(e.ConnectionId));
 
-        handler.Release();
-        if (!isCanceledByClient)
+        using HttpClient client = CreateHttp2Client();
+        using HttpResponseMessage failure = await client.GetAsync(GetUrl(server, "/fail"), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.InternalServerError, failure.StatusCode);
+        Assert.Contains("500 Internal Server Error", await failure.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        Assert.Contains("HTTP/2 request failed: Simulated failure", server.Log);
+
+        // The connection remains usable.
+        Assert.Equal("hello world", await client.GetStringAsync(GetUrl(server, "/"), TestContext.Current.CancellationToken));
+        Assert.Single(connectionIds);
+    }
+
+    [Fact]
+    public async Task TestServerResetsStreamWhenObserverOfReceivedDataThrows()
+    {
+        await using Server server = await StartServerAsync();
+        server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
+        server.OnDataReceived.AddObserver(e =>
         {
-            TestFrame reset = await client.ReadFrameAsync(ResetStream);
-            Assert.Equal((1, InternalError), (reset.StreamId, reset.ReadInt32()));
-        }
+            if (e.Data.StartsWith("GET /fail "))
+            {
+                throw new InvalidOperationException("Simulated failure");
+            }
+        });
+        using Http2TestClient client = await ConnectAsync(server, CreateRequestFrame(1, "GET", "/fail"));
+        TestFrame reset = await client.ReadFrameAsync(ResetStream);
+        Assert.Equal((1, InternalError), (reset.StreamId, reset.ReadInt32()));
+        Assert.Contains("Closing HTTP/2 stream after an error: Simulated failure", server.Log);
 
         // Only the one request is affected.
-        await WaitForLogAsync(server, "HTTP/2 request failed: Simulated failure");
         await client.SendAsync(CreateRequestFrame(3, "GET", "/"));
         TestFrame response = await client.ReadFrameAsync(Data);
         Assert.Equal((3, "hello world"), (response.StreamId, response.Text));
+    }
+
+    [Fact]
+    public async Task TestServerDoesNotResetStreamWhenObserverOfSentDataThrows()
+    {
+        // The response has already been sent, so there is nothing to reset.
+        await using Server server = await StartServerAsync();
+        server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
+        server.OnDataSent.AddObserver((ServerDataSentEventArgs _) => throw new InvalidOperationException("Simulated failure"));
+        using Http2TestClient client = await ConnectAsync(server, CreateRequestFrame(1, "GET", "/"));
+        TestFrame response = await client.ReadFrameAsync(Data);
+        Assert.Equal((EndStream, "hello world"), (response.Flags, response.Text));
+        await WaitForLogAsync(server, "Closing HTTP/2 stream after an error: Simulated failure");
+        await client.SendAsync(CreateFrame(Ping, 0, 0, new byte[8]));
+        TestFrame next;
+        do
+        {
+            next = await client.ReadFrameAsync();
+            Assert.NotEqual(ResetStream, next.Type);
+        }
+        while (next.Type != Ping);
     }
 
     [Theory]
