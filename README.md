@@ -200,7 +200,8 @@ The project uses [xUnit.net](https://xunit.net/) for its unit tests, which run o
 [Microsoft Testing Platform](https://learn.microsoft.com/dotnet/core/testing/microsoft-testing-platform-intro).
 
 The project has enabled Roslyn analyzers to help with code quality, and uses the
-[StyleCop analyzers](https://www.nuget.org/packages/StyleCop.Analyzers) to enforce a consistent code style.
+[StyleCop analyzers](https://www.nuget.org/packages/StyleCop.Analyzers) along with
+a `.editorconfig` file to enforce a consistent code style.
 PRs should contain no warnings from any of the analyzers. Use of warning suppression in the source code
 is mostly prohibited, and will only be allowed on a very strictly reviewed case-by-case basis.
 
