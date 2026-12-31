@@ -235,6 +235,34 @@ public class ServerTests
         Assert.Equal([request, "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"], received);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task TestServerProvidesExactContentOfBinaryRequestBody(bool isHttp2, bool isChunked)
+    {
+        await using Server server = new() { Protocols = HttpProtocols.Http1AndHttp2 };
+        await server.StartAsync();
+        byte[]? received = null;
+        WebResourceRequestHandler handler = new("hello world");
+        handler.OnRequestHandling.AddObserver((e) => { received = e.BodyBytes.ToArray(); });
+        server.RegisterHandler("/", HttpRequestMethod.Post, handler);
+
+        // Includes line breaks, and data that is not valid text.
+        byte[] content = [.. "\r\n\r\na\r\nb\n"u8, .. Enumerable.Range(0, 256).Select(i => (byte)i), .. "\r\n"u8];
+        using HttpClient client = new() { Timeout = TestSignal.Timeout };
+        using HttpRequestMessage request = new(HttpMethod.Post, $"http://localhost:{server.Port}/")
+        {
+            Content = new ByteArrayContent(content),
+            Version = isHttp2 ? HttpVersion.Version20 : HttpVersion.Version11,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+        request.Headers.TransferEncodingChunked = isChunked;
+        using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(content, received);
+    }
+
     [Fact]
     public async Task TestServerCanDecodeCharacterSplitBetweenChunks()
     {

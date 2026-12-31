@@ -429,7 +429,7 @@ internal class ClientConnection
         await this.NotifyDataReceivedAsync(requestData.RawData.Length, Encoding.UTF8.GetString(requestData.RawData)).ConfigureAwait(false);
 
         // Parsing fails if the data is not valid, which results in the appropriate response.
-        _ = HttpRequest.TryParse(Encoding.UTF8.GetString(requestData.DecodedData), this.isSecure, out HttpRequest request);
+        _ = HttpRequest.TryParse(requestData.DecodedData, this.isSecure, out HttpRequest request);
         HttpResponse response;
         try
         {

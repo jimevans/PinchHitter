@@ -45,6 +45,26 @@ Console.WriteLine(responseContent);
 await server.StopAsync();
 ```
 
+### Reading Request Bodies
+To check what a client sent, observe the `OnRequestHandling` event of a request handler. Its arguments provide the body
+of the request in two forms:
+* `Body` is text, decoded as UTF-8 with its line breaks normalized. Each `\r\n` becomes `\n`, and any at the start of
+the body are omitted, so that tests can compare text without regard to how the client ends its lines.
+* `BodyBytes` is the exact content that the client sent. Use it for binary data, or when line breaks matter.
+
+```csharp
+WebResourceRequestHandler handler = new("Received");
+handler.OnRequestHandling.AddObserver(e =>
+{
+    string text = e.Body;
+    byte[] content = e.BodyBytes.ToArray();
+});
+server.RegisterHandler("/upload", HttpRequestMethod.Post, handler);
+```
+
+The `HttpRequest` passed to a custom request handler has the same properties.
+
+### WebSocket Connections
 The PinchHitter server also supports the WebSocket protocol to allow you to mock activity for testing
 purposes.
 
