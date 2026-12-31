@@ -18,6 +18,7 @@
             "command": "dotnet",
             "args": [
                 "test",
+                "--project",
                 "${workspaceFolder}/test/PinchHitter.Tests"
             ],
             "problemMatcher": "$msCompile",
@@ -32,10 +33,17 @@
             "command": "dotnet",
             "args": [
                 "test",
+                "--project",
                 "${workspaceFolder}/test/PinchHitter.Tests",
-                "/p:CollectCoverage=true",
-                "/p:CoverletOutputFormat=lcov",
-                "/p:CoverletOutput=${workspaceFolder}/test/coverage/lcov"
+                "--coverlet",
+                "--coverlet-output-format",
+                "lcov",
+                "--coverlet-include",
+                "[PinchHitter]*",
+                "--results-directory",
+                "${workspaceFolder}/test/coverage",
+                "--coverlet-file-prefix",
+                "lcov"
             ],
             "problemMatcher": "$msCompile",
             "group": {

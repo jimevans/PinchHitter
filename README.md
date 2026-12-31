@@ -196,7 +196,8 @@ It can be used across multiple operating systems, and there should be nothing pl
 library or its unit tests that would require platform-specific code. For working with C# code, we recommend
 using the [C# for Visual Studio Code plugin](https://marketplace.visualstudio.com/items?itemName=ms-dotnettools.csharp).
 
-The project uses [NUnit](https://nunit.org/) for its unit tests.
+The project uses [xUnit.net](https://xunit.net/) for its unit tests, which run on the
+[Microsoft Testing Platform](https://learn.microsoft.com/dotnet/core/testing/microsoft-testing-platform-intro).
 
 The project has enabled Roslyn analyzers to help with code quality, and uses the
 [StyleCop analyzers](https://www.nuget.org/packages/StyleCop.Analyzers) to enforce a consistent code style.
@@ -205,16 +206,15 @@ is mostly prohibited, and will only be allowed on a very strictly reviewed case-
 
 The project uses [GitHub Actions](https://github.com/jimevans/PinchHitter/actions) for continuous
 integration (CI). Code coverage statistics are generated and gathered by
-[Coverlet](https://www.nuget.org/packages/coverlet.collector/), and uploaded to
+[Coverlet](https://www.nuget.org/packages/coverlet.MTP/), and uploaded to
 [coveralls.io](https://coveralls.io/github/jimevans/PinchHitter?branch=main). PRs for which
 the code coverage drops from the current percentage on the `main` branch will need to be carefully
 reviewed.
 
 Some useful plugins in your Visual Studio Code environment for this project are:
-* [.NET Core Test Explorer](https://marketplace.visualstudio.com/items?itemName=formulahendry.dotnet-test-explorer):
-This plugin allows one to execute any or all of the unit tests from within the IDE. By changing the settings
-of the plugin to add `/p:CollectCoverage=true /p:CoverletOutputFormat=lcov /p:CoverletOutput=../coverage/lcov` to
-the test arguments, code coverage data can be collected locally when the tests are executed using the explorer.
+* [C# Dev Kit](https://marketplace.visualstudio.com/items?itemName=ms-dotnettools.csdevkit):
+This plugin allows one to execute any or all of the unit tests from within the IDE. To collect code coverage
+data locally, run the `dotnet: test with coverage` task, using the `Tasks: Run Task` entry in the Command Palette.
 * [Coverage Gutters](https://marketplace.visualstudio.com/items?itemName=ryanluker.vscode-coverage-gutters):
 This plugin allows visualization of code coverage directly within the IDE.
 
