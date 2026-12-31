@@ -241,6 +241,9 @@ version of the library, including on .NET Framework, clients can only use HTTP/2
 actually transferred. They are raised once for each request and response, with an equivalent in the style of HTTP/1.1.
 * The requests on a single connection are processed concurrently, so event observers can be called concurrently.
 
+## Release Notes
+The [changelog](https://github.com/jimevans/PinchHitter/blob/main/CHANGELOG.md) describes the changes in each release.
+
 ## Development
 ### Support Policy
 The library is built to support .NET Standard 2.0. This should allow the widest usage of the library across
