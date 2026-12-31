@@ -25,6 +25,8 @@ jobs:
         git branch --remote --contains | grep origin/main
     - name: Set VERSION variable from tag
       run: echo "VERSION=${GITHUB_REF/refs\/tags\/v/}" >> $GITHUB_ENV
+    - name: Verify changelog has release notes for the version
+      run: .github/scripts/release-notes.sh "${VERSION}"
     - name: Build
       run: dotnet build --configuration Release -p:Version=${VERSION}
     - name: Test
@@ -40,3 +42,20 @@ jobs:
       run: dotnet nuget push PinchHitter.${VERSION}.nupkg --source https://api.nuget.org/v3/index.json --api-key ${NUGET_API_KEY}
       env:
         NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+  github-release:
+    # Runs only once the package is published. If it fails, it can be run again on its own.
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write  # required to create the release
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Create GitHub release
+      run: |
+        VERSION="${GITHUB_REF_NAME#v}"
+        .github/scripts/release-notes.sh "${VERSION}" > "${RUNNER_TEMP}/release-notes.md"
+        gh release create "${GITHUB_REF_NAME}" --verify-tag --title "PinchHitter ${VERSION}" --notes-file "${RUNNER_TEMP}/release-notes.md"
+      env:
+        GH_TOKEN: ${{ github.token }}
