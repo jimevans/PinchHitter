@@ -1791,7 +1791,7 @@ public class ServerTests
         Assert.StartsWith("SEND", logWhenDataSent[2]);
     }
 
-    private static X509Certificate2 CreateTestCertificate()
+    internal static X509Certificate2 CreateTestCertificate()
     {
         using RSA rsa = RSA.Create(2048);
         CertificateRequest request = new("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);

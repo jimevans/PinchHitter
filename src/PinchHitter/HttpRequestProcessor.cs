@@ -34,13 +34,13 @@ public class HttpRequestProcessor
             }
             else
             {
-                if (!this.handlers.TryGetValue(request.Uri.AbsolutePath, out ConcurrentDictionary<HttpRequestMethod, HttpRequestHandler> urlHandlers))
+                if (!this.handlers.TryGetValue(request.Uri.AbsolutePath, out ConcurrentDictionary<HttpRequestMethod, HttpRequestHandler>? urlHandlers))
                 {
                     return await this.notFoundHandler.HandleRequestAsync(connectionId, request).ConfigureAwait(false);
                 }
                 else
                 {
-                    if (!urlHandlers.TryGetValue(request.Method, out HttpRequestHandler handler))
+                    if (!urlHandlers.TryGetValue(request.Method, out HttpRequestHandler? handler))
                     {
                         return await new MethodNotAllowedRequestHandler("<h1>405 Method Not Allowed</h1><div>The requested URL does not support the requested method</div>", [.. urlHandlers.Keys]).HandleRequestAsync(connectionId, request).ConfigureAwait(false);
                     }

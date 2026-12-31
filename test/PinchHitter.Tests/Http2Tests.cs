@@ -2,6 +2,7 @@ namespace PinchHitter;
 
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
@@ -138,6 +139,53 @@ public class Http2Tests
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
+        Assert.Equal(WebSocketState.Open, socket.State);
+        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", TestContext.Current.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData(HttpProtocols.Http2)]
+    [InlineData(HttpProtocols.Http1AndHttp2)]
+    public async Task TestClientCanNegotiateHttp2OverTls(HttpProtocols protocols)
+    {
+        await using Server server = await StartSecureServerAsync(protocols);
+        server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
+        using HttpClient client = CreateHttp2Client();
+        using HttpResponseMessage response = await client.GetAsync($"https://localhost:{server.Port}/", TestContext.Current.CancellationToken);
+        Assert.Equal(HttpVersion.Version20, response.Version);
+        Assert.Equal("hello world", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData(HttpProtocols.Http1)]
+    [InlineData(HttpProtocols.Http1AndHttp2)]
+    public async Task TestClientCanNegotiateHttp1OverTls(HttpProtocols protocols)
+    {
+        // Browsers open WebSocket connections in the same way, by offering only HTTP/1.1.
+        await using Server server = await StartSecureServerAsync(protocols);
+        server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
+        using SslStream stream = await ConnectSecurelyAsync(server, SslApplicationProtocol.Http11);
+        await stream.WriteAsync("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray(), TestContext.Current.CancellationToken);
+        byte[] statusLine = new byte[15];
+        await stream.ReadExactlyAsync(statusLine, TestContext.Current.CancellationToken).AsTask().WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        Assert.Equal("HTTP/1.1 200 OK", Encoding.ASCII.GetString(statusLine));
+    }
+
+    [Fact]
+    public async Task TestClientOfferingBothProtocolsOverTlsUsesHttp2()
+    {
+        await using Server server = await StartSecureServerAsync(HttpProtocols.Http1AndHttp2);
+        using SslStream stream = await ConnectSecurelyAsync(server, SslApplicationProtocol.Http11, SslApplicationProtocol.Http2);
+        Assert.Equal(SslApplicationProtocol.Http2, stream.NegotiatedApplicationProtocol);
+    }
+
+    [Fact]
+    public async Task TestWebSocketCanConnectOverTlsToServerAcceptingBothProtocols()
+    {
+        await using Server server = await StartSecureServerAsync(HttpProtocols.Http1AndHttp2);
+        using ClientWebSocket socket = new();
+        socket.Options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
+        await socket.ConnectAsync(new Uri($"wss://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         Assert.Equal(WebSocketState.Open, socket.State);
         await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", TestContext.Current.CancellationToken);
     }
@@ -571,9 +619,35 @@ public class Http2Tests
         return server;
     }
 
+    private static async Task<Server> StartSecureServerAsync(HttpProtocols protocols)
+    {
+        Server server = new() { Protocols = protocols, Certificate = ServerTests.CreateTestCertificate() };
+        await server.StartAsync();
+        return server;
+    }
+
+    private static async Task<SslStream> ConnectSecurelyAsync(Server server, params SslApplicationProtocol[] protocols)
+    {
+        TcpClient client = new();
+        await client.ConnectAsync("127.0.0.1", server.Port, TestContext.Current.CancellationToken);
+        SslStream stream = new(client.GetStream(), leaveInnerStreamOpen: false);
+        SslClientAuthenticationOptions options = new()
+        {
+            TargetHost = "localhost",
+            ApplicationProtocols = [.. protocols],
+            RemoteCertificateValidationCallback = (_, _, _, _) => true,
+        };
+        await stream.AuthenticateAsClientAsync(options, TestContext.Current.CancellationToken).WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        return stream;
+    }
+
     private static string GetUrl(Server server, string path) => $"http://localhost:{server.Port}{path}";
 
-    private static HttpClient CreateHttp2Client() => new(new SocketsHttpHandler() { AllowAutoRedirect = false })
+    private static HttpClient CreateHttp2Client() => new(new HttpClientHandler()
+    {
+        AllowAutoRedirect = false,
+        ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
+    })
     {
         DefaultRequestVersion = HttpVersion.Version20,
         DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
