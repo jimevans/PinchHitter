@@ -20,6 +20,7 @@ public class HttpRequest
     private Uri? uri;
     private string httpVersion = string.Empty;
     private string body = string.Empty;
+    private ReadOnlyMemory<byte> bodyBytes = ReadOnlyMemory<byte>.Empty;
 
     private HttpRequest()
     {
@@ -51,9 +52,22 @@ public class HttpRequest
     public Dictionary<string, List<string>> Headers => this.headers;
 
     /// <summary>
-    /// Gets the body of this HTTP request.
+    /// Gets the body of this HTTP request as text.
     /// </summary>
+    /// <remarks>
+    /// The body is decoded as UTF-8, and its line breaks are normalized. Each carriage return and line feed
+    /// pair (<c>\r\n</c>) becomes a single line feed (<c>\n</c>), and any such pairs at the start of the body
+    /// are omitted. Use <see cref="BodyBytes"/> for the exact content, or if the body is not text.
+    /// </remarks>
     public string Body => this.body;
+
+    /// <summary>
+    /// Gets the exact content of the body of this HTTP request, as an array of bytes.
+    /// </summary>
+    /// <remarks>
+    /// If the client sent the body in chunks, this is the content of those chunks.
+    /// </remarks>
+    public ReadOnlyMemory<byte> BodyBytes => this.bodyBytes;
 
     /// <summary>
     /// Gets a value indicating whether this HTTP request is a WebSocket handshake request.
@@ -74,19 +88,19 @@ public class HttpRequest
     /// <param name="rawRequest">The string containing the HTTP request.</param>
     /// <param name="parsedRequest">The parsed HTTP request.</param>
     /// <returns><see langword="true"/> if the HTTP request was successfully parsed; otherwise <see langword="false"/>.</returns>
-    public static bool TryParse(string rawRequest, out HttpRequest parsedRequest) => TryParse(rawRequest, false, out parsedRequest);
+    public static bool TryParse(string rawRequest, out HttpRequest parsedRequest) => TryParse(Encoding.UTF8.GetBytes(rawRequest), false, out parsedRequest);
 
     /// <summary>
     /// Parses an incoming HTTP request.
     /// </summary>
-    /// <param name="rawRequest">The string containing the HTTP request.</param>
+    /// <param name="requestData">The data of the HTTP request, with a body that is not in chunks.</param>
     /// <param name="isSecure">A value indicating whether the request was received over a connection secured with SSL/TLS, which determines the scheme of its URI.</param>
     /// <param name="parsedRequest">The parsed HTTP request.</param>
     /// <returns><see langword="true"/> if the HTTP request was successfully parsed; otherwise <see langword="false"/>.</returns>
-    internal static bool TryParse(string rawRequest, bool isSecure, out HttpRequest parsedRequest)
+    internal static bool TryParse(byte[] requestData, bool isSecure, out HttpRequest parsedRequest)
     {
         HttpRequest result = new();
-        string[] requestLines = rawRequest.Split(new string[] { "\r\n" }, StringSplitOptions.None);
+        string[] requestLines = Encoding.UTF8.GetString(requestData).Split(new string[] { "\r\n" }, StringSplitOptions.None);
         int currentLine = 0;
 
         string navigationLine = requestLines[currentLine];
@@ -167,6 +181,15 @@ public class HttpRequest
         }
 
         result.body = bodyBuilder.ToString();
+
+        // The body follows the first blank line. Without one, there is no body.
+        ReadOnlySpan<byte> headEnd = "\r\n\r\n"u8;
+        int headLength = requestData.AsSpan().IndexOf(headEnd);
+        if (headLength >= 0)
+        {
+            result.bodyBytes = requestData.AsMemory(headLength + headEnd.Length);
+        }
+
         parsedRequest = result;
         return true;
     }

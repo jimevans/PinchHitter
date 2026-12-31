@@ -416,7 +416,7 @@ internal sealed class Http2Session
         {
             byte[] rawRequest = [.. Encoding.UTF8.GetBytes(stream.RequestHead), .. stream.RequestBody];
             await this.onRequestReceived(rawRequest).ConfigureAwait(false);
-            _ = HttpRequest.TryParse(Encoding.UTF8.GetString(rawRequest), this.isSecure, out HttpRequest request);
+            _ = HttpRequest.TryParse(rawRequest, this.isSecure, out HttpRequest request);
             HttpResponse response;
             try
             {

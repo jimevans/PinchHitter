@@ -18,6 +18,7 @@ public class RequestHandlingEventArgs : EventArgs
     private readonly HttpRequestMethod method;
     private readonly Uri? uri;
     private readonly string body;
+    private readonly ReadOnlyMemory<byte> bodyBytes;
     private readonly IDictionary<string, IList<string>> headers;
 
     /// <summary>
@@ -33,6 +34,7 @@ public class RequestHandlingEventArgs : EventArgs
         this.method = request.Method;
         this.uri = request.Uri;
         this.body = request.Body;
+        this.bodyBytes = request.BodyBytes;
         Dictionary<string, IList<string>> readOnlyHeaders = new();
         foreach (KeyValuePair<string, List<string>> pair in request.Headers)
         {
@@ -73,7 +75,20 @@ public class RequestHandlingEventArgs : EventArgs
     public IDictionary<string, IList<string>> Headers => this.headers;
 
     /// <summary>
-    /// Gets the body of the request being processed.
+    /// Gets the body of the request being processed as text.
     /// </summary>
+    /// <remarks>
+    /// The body is decoded as UTF-8, and its line breaks are normalized. Each carriage return and line feed
+    /// pair (<c>\r\n</c>) becomes a single line feed (<c>\n</c>), and any such pairs at the start of the body
+    /// are omitted. Use <see cref="BodyBytes"/> for the exact content, or if the body is not text.
+    /// </remarks>
     public string Body => this.body;
+
+    /// <summary>
+    /// Gets the exact content of the body of the request being processed, as an array of bytes.
+    /// </summary>
+    /// <remarks>
+    /// If the client sent the body in chunks, this is the content of those chunks.
+    /// </remarks>
+    public ReadOnlyMemory<byte> BodyBytes => this.bodyBytes;
 }

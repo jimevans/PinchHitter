@@ -1,5 +1,7 @@
 namespace PinchHitter;
 
+using System.Text;
+
 public class HttpRequestTests
 {
     [Fact]
@@ -68,6 +70,19 @@ public class HttpRequestTests
             () => Assert.Equal(HttpRequestMethod.Get, request.Method),
             () => Assert.Equal("/", request.Uri!.AbsolutePath),
             () => Assert.Equal("Hello world\nAnd good day", request.Body));
+    }
+
+    [Theory]
+    [InlineData("\r\n\r\nHello\r\nworld\n\u00e9\r\n", "Hello\nworld\n\u00e9\n", "Hello\r\nworld\n\u00e9\r\n")]
+    [InlineData("\r\n\r\n\r\n\r\nHello", "Hello", "\r\n\r\nHello")]
+    [InlineData("\r\n\r\n", "", "")]
+    [InlineData("", "", "")]
+    public void TestBodyNormalizesLineBreaksAndBodyBytesDoesNot(string requestEnd, string expectedBody, string expectedContent)
+    {
+        bool parsed = HttpRequest.TryParse($"GET / HTTP/1.1\r\nHost: example.com{requestEnd}", out HttpRequest request);
+        Assert.True(parsed);
+        Assert.Equal(expectedBody, request.Body);
+        Assert.Equal(Encoding.UTF8.GetBytes(expectedContent), request.BodyBytes.ToArray());
     }
 
     [Fact]
