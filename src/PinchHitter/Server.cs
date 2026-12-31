@@ -575,11 +575,12 @@ public class Server : IAsyncDisposable
 
                     // If a certificate is configured, upgrade the stream to SSL/TLS.
                     Stream clientStream = networkStream;
-                    if (this.Certificate is not null)
+                    X509Certificate2? certificate = this.Certificate;
+                    if (certificate is not null)
                     {
                         try
                         {
-                            clientStream = await this.UpgradeSslStreamAsync(networkStream, this.Certificate).ConfigureAwait(false);
+                            clientStream = await this.UpgradeSslStreamAsync(networkStream, certificate).ConfigureAwait(false);
                         }
                         catch (AuthenticationException)
                         {
@@ -593,7 +594,7 @@ public class Server : IAsyncDisposable
                         }
                     }
 
-                    ClientConnection clientConnection = new(clientStream, this.httpProcessor, this.bufferSize, this.protocols);
+                    ClientConnection clientConnection = new(clientStream, this.httpProcessor, this.bufferSize, this.protocols, certificate is not null);
                     this.activeConnections.TryAdd(clientConnection.ConnectionId, clientConnection);
                     clientConnection.OnDataReceived.AddObserver(async (e) =>
                     {

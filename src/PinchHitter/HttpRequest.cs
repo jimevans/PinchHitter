@@ -69,12 +69,21 @@ public class HttpRequest
     }
 
     /// <summary>
-    /// Parses an incoming HTTP request.
+    /// Parses an incoming HTTP request received over a connection that is not secured with SSL/TLS.
     /// </summary>
     /// <param name="rawRequest">The string containing the HTTP request.</param>
     /// <param name="parsedRequest">The parsed HTTP request.</param>
     /// <returns><see langword="true"/> if the HTTP request was successfully parsed; otherwise <see langword="false"/>.</returns>
-    public static bool TryParse(string rawRequest, out HttpRequest parsedRequest)
+    public static bool TryParse(string rawRequest, out HttpRequest parsedRequest) => TryParse(rawRequest, false, out parsedRequest);
+
+    /// <summary>
+    /// Parses an incoming HTTP request.
+    /// </summary>
+    /// <param name="rawRequest">The string containing the HTTP request.</param>
+    /// <param name="isSecure">A value indicating whether the request was received over a connection secured with SSL/TLS, which determines the scheme of its URI.</param>
+    /// <param name="parsedRequest">The parsed HTTP request.</param>
+    /// <returns><see langword="true"/> if the HTTP request was successfully parsed; otherwise <see langword="false"/>.</returns>
+    internal static bool TryParse(string rawRequest, bool isSecure, out HttpRequest parsedRequest)
     {
         HttpRequest result = new();
         string[] requestLines = rawRequest.Split(new string[] { "\r\n" }, StringSplitOptions.None);
@@ -138,7 +147,8 @@ public class HttpRequest
             return false;
         }
 
-        if (!Uri.TryCreate($"http://{host}{relativeUrl}", UriKind.Absolute, out result.uri))
+        string scheme = isSecure ? "https" : "http";
+        if (!Uri.TryCreate($"{scheme}://{host}{relativeUrl}", UriKind.Absolute, out result.uri))
         {
             parsedRequest = result;
             return false;

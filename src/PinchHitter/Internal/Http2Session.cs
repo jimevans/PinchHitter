@@ -30,6 +30,7 @@ internal sealed class Http2Session
     private readonly Stream clientStream;
     private readonly HttpRequestProcessor httpProcessor;
     private readonly string connectionId;
+    private readonly bool isSecure;
     private readonly Func<byte[], Task> onRequestReceived;
     private readonly Func<byte[], Task> onResponseSent;
     private readonly Func<string, Task> onLogMessage;
@@ -55,14 +56,16 @@ internal sealed class Http2Session
     /// <param name="clientStream">The Stream used to communicate with the client.</param>
     /// <param name="httpProcessor">An HttpRequestProcessor used to process HTTP requests.</param>
     /// <param name="connectionId">The ID of the client connection.</param>
+    /// <param name="isSecure">A value indicating whether the connection is secured with SSL/TLS.</param>
     /// <param name="onRequestReceived">Called with each request, in the style of HTTP/1.1, before it is processed.</param>
     /// <param name="onResponseSent">Called with each response, in the style of HTTP/1.1, after it is sent.</param>
     /// <param name="onLogMessage">Called with each message to be logged.</param>
-    internal Http2Session(Stream clientStream, HttpRequestProcessor httpProcessor, string connectionId, Func<byte[], Task> onRequestReceived, Func<byte[], Task> onResponseSent, Func<string, Task> onLogMessage)
+    internal Http2Session(Stream clientStream, HttpRequestProcessor httpProcessor, string connectionId, bool isSecure, Func<byte[], Task> onRequestReceived, Func<byte[], Task> onResponseSent, Func<string, Task> onLogMessage)
     {
         this.clientStream = clientStream;
         this.httpProcessor = httpProcessor;
         this.connectionId = connectionId;
+        this.isSecure = isSecure;
         this.onRequestReceived = onRequestReceived;
         this.onResponseSent = onResponseSent;
         this.onLogMessage = onLogMessage;
@@ -413,7 +416,7 @@ internal sealed class Http2Session
         {
             byte[] rawRequest = [.. Encoding.UTF8.GetBytes(stream.RequestHead), .. stream.RequestBody];
             await this.onRequestReceived(rawRequest).ConfigureAwait(false);
-            _ = HttpRequest.TryParse(Encoding.UTF8.GetString(rawRequest), out HttpRequest request);
+            _ = HttpRequest.TryParse(Encoding.UTF8.GetString(rawRequest), this.isSecure, out HttpRequest request);
             HttpResponse response;
             try
             {
