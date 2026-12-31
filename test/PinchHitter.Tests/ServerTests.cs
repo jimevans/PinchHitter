@@ -175,6 +175,47 @@ public class ServerTests
         Assert.Single(connectionIds);
     }
 
+    [Theory]
+    [InlineData("/", "Host: example.com\r\n", "200 OK")]
+    [InlineData("/missing", "Host: example.com\r\n", "404 Not Found")]
+    [InlineData("/get", "Host: example.com\r\n", "405 Method Not Allowed")]
+    [InlineData("/fail", "Host: example.com\r\n", "500 Internal Server Error")]
+    [InlineData("/", "", "400 Bad Request")]
+    public async Task TestServerDoesNotSendBodyInResponseToHeadRequest(string path, string headers, string expectedStatus)
+    {
+        await using Server server = new();
+        await server.StartAsync();
+        WebResourceRequestHandler failingHandler = new("never sent");
+        failingHandler.OnRequestHandling.AddObserver((RequestHandlingEventArgs _) => throw new InvalidOperationException("Simulated failure"));
+        server.RegisterHandler("/", HttpRequestMethod.Head, new WebResourceRequestHandler("hello world"));
+        server.RegisterHandler("/fail", HttpRequestMethod.Head, failingHandler);
+        server.RegisterHandler("/get", new WebResourceRequestHandler("second response"));
+        ConcurrentQueue<string> sent = [];
+        server.OnDataSent.AddObserver((e) => sent.Enqueue(e.Data));
+
+        using TcpClient client = new();
+        await client.ConnectAsync("127.0.0.1", server.Port, TestContext.Current.CancellationToken);
+        NetworkStream stream = client.GetStream();
+        await stream.WriteAsync(Encoding.UTF8.GetBytes($"HEAD {path} HTTP/1.1\r\n{headers}\r\nGET /get HTTP/1.1\r\nHost: example.com\r\n\r\n"), TestContext.Current.CancellationToken);
+        StringBuilder received = new();
+        byte[] buffer = new byte[1024];
+        while (!received.ToString().EndsWith("second response"))
+        {
+            int bytesRead = await stream.ReadAsync(buffer, TestContext.Current.CancellationToken).AsTask().WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+            Assert.NotEqual(0, bytesRead);
+            received.Append(Encoding.UTF8.GetString(buffer, 0, bytesRead));
+        }
+
+        // The second response must immediately follow the headers of the first, which still describe the body.
+        string[] parts = received.ToString().Split("\r\n\r\n");
+        Assert.Equal(3, parts.Length);
+        Assert.StartsWith($"HTTP/1.1 {expectedStatus}\r\n", parts[0]);
+        Assert.Matches("Content-Length: [1-9]", parts[0]);
+        Assert.StartsWith("HTTP/1.1 200 OK\r\n", parts[1]);
+        Assert.True(sent.TryPeek(out string? firstSent));
+        Assert.Equal(parts[0] + "\r\n\r\n", firstSent);
+    }
+
     [Fact]
     public async Task TestServerRejectsWebSocketConnectionWhenProcessorThrows()
     {

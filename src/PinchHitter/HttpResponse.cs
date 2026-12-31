@@ -136,7 +136,17 @@ public class HttpResponse
     /// Converts this HTTP response into an array of bytes suitable for sending across a socket connection.
     /// </summary>
     /// <returns>The byte array containing the data of this HTTP response.</returns>
-    public byte[] ToByteArray()
+    public byte[] ToByteArray() => this.ToByteArray(true);
+
+    /// <summary>
+    /// Converts this HTTP response to a byte array suitable for transmission over a network connection.
+    /// </summary>
+    /// <param name="includeBody">
+    /// <see langword="true"/> to include the body; <see langword="false"/> to omit it, as is required
+    /// in the response to a HEAD request, without changing the headers that describe it.
+    /// </param>
+    /// <returns>A byte array representing this HTTP response.</returns>
+    internal byte[] ToByteArray(bool includeBody)
     {
         List<string> responseLines = new()
         {
@@ -154,7 +164,7 @@ public class HttpResponse
         responseLines.Add(string.Empty);
 
         List<byte> responseBuffer = [.. Encoding.UTF8.GetBytes(string.Join("\r\n", [.. responseLines]))];
-        if (this.bodyContent.Length != 0)
+        if (includeBody)
         {
             responseBuffer.AddRange(this.bodyContent);
         }

@@ -358,7 +358,7 @@ internal class ClientConnection
                 // An error in a request handler, of any kind, must not leave the client without a response.
                 await this.LogMessageAsync($"HTTP/1.1 request failed: {e.Message}").ConfigureAwait(false);
                 response = await new InternalServerErrorRequestHandler().HandleRequestAsync(this.connectionId, request).ConfigureAwait(false);
-                await this.SendDataAsync(response.ToByteArray()).ConfigureAwait(false);
+                await this.SendResponseAsync(request, response).ConfigureAwait(false);
                 return;
             }
 
@@ -367,7 +367,7 @@ internal class ClientConnection
                 this.State = WebSocketState.Connecting;
             }
 
-            await this.SendDataAsync(response.ToByteArray()).ConfigureAwait(false);
+            await this.SendResponseAsync(request, response).ConfigureAwait(false);
 
             if (request.IsWebSocketHandshakeRequest)
             {
@@ -399,6 +399,12 @@ internal class ClientConnection
                 this.State = WebSocketState.Closed;
             }
         }
+    }
+
+    private async Task SendResponseAsync(HttpRequest request, HttpResponse response)
+    {
+        // The client does not expect a body in the response to a HEAD request, and would take it to be the start of the next response.
+        await this.SendDataAsync(response.ToByteArray(request.Method != HttpRequestMethod.Head)).ConfigureAwait(false);
     }
 
     private async Task SendCloseFrameAsync(string message)
