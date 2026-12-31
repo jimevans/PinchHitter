@@ -340,6 +340,7 @@ public class Server : IAsyncDisposable
     /// <param name="url">The relative URL associated with this resource.</param>
     /// <param name="handler">The handler to handle HTTP requests for the given URL.</param>
     /// <remarks>
+    /// <para>
     /// The URL to be registered should be relative to the root URL of the server.
     /// For example, if the server is listening on http://localhost:8080, and you want
     /// to register a handler for requests to http://localhost:8080/hello, you should
@@ -347,6 +348,12 @@ public class Server : IAsyncDisposable
     /// meaning that URLs must exactly match the output of Url.TryCreate() to be
     /// handled by the default HttpRequestProcessor. For more flexible URL matching,
     /// users should create their own implementation of HttpRequestProcessor.
+    /// </para>
+    /// <para>
+    /// The handler is registered for the GET method only. Requests that use any other method for the URL,
+    /// including HEAD, receive a "405 Method Not Allowed" response unless a handler is registered for that
+    /// method with <see cref="RegisterHandler(string, HttpRequestMethod, HttpRequestHandler)"/>.
+    /// </para>
     /// </remarks>
     /// <exception cref="ObjectDisposedException">Thrown when called on a disposed <see cref="Server"/>.</exception>
     public void RegisterHandler(string url, HttpRequestHandler handler)
@@ -362,6 +369,7 @@ public class Server : IAsyncDisposable
     /// <param name="method">The HTTP method for which to add the handler.</param>
     /// <param name="handler">The handler to handle HTTP requests for the given URL.</param>
     /// <remarks>
+    /// <para>
     /// The URL to be registered should be relative to the root URL of the server.
     /// For example, if the server is listening on http://localhost:8080, and you want
     /// to register a handler for requests to http://localhost:8080/hello, you should
@@ -369,6 +377,13 @@ public class Server : IAsyncDisposable
     /// meaning that URLs must exactly match the output of Url.TryCreate() to be
     /// handled by the default HttpRequestProcessor. For more flexible URL matching,
     /// users should create their own implementation of HttpRequestProcessor.
+    /// </para>
+    /// <para>
+    /// Handlers are registered for each method individually, and registering one for GET does not also
+    /// register it for HEAD. To respond to both, register the same handler for each. The body is
+    /// automatically omitted from the response to a HEAD request. Requests that use a method with no
+    /// handler for the URL receive a "405 Method Not Allowed" response.
+    /// </para>
     /// </remarks>
     /// <exception cref="ObjectDisposedException">Thrown when called on a disposed <see cref="Server"/>.</exception>
     public void RegisterHandler(string url, HttpRequestMethod method, HttpRequestHandler handler)
