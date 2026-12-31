@@ -10,6 +10,8 @@ namespace PinchHitter;
 /// </summary>
 public class WebSocketFrame
 {
+    private const int MaximumControlFramePayloadLength = 125;
+
     private readonly WebSocketOpcodeType opcode;
     private readonly byte[] data;
 
@@ -68,10 +70,11 @@ public class WebSocketFrame
     /// Encodes binary data to a WebSocket frame.
     /// </summary>
     /// <param name="data">The binary data to encode.</param>
-    /// <param name="opcode">The opcode of the frame to encode. Must be <see cref="WebSocketOpcodeType.Text"/>, <see cref="WebSocketOpcodeType.Binary"/>, or <see cref="WebSocketOpcodeType.Close"/>.</param>
+    /// <param name="opcode">The opcode of the frame to encode. Must be <see cref="WebSocketOpcodeType.Text"/>, <see cref="WebSocketOpcodeType.Binary"/>, <see cref="WebSocketOpcodeType.Close"/>, or <see cref="WebSocketOpcodeType.Pong"/>.</param>
     /// <returns>The WebSocket frame containing the encoded data.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="data"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException">Thrown when <paramref name="opcode"/> is not <see cref="WebSocketOpcodeType.Text"/>, <see cref="WebSocketOpcodeType.Binary"/>, or <see cref="WebSocketOpcodeType.Close"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="opcode"/> is not <see cref="WebSocketOpcodeType.Text"/>, <see cref="WebSocketOpcodeType.Binary"/>, <see cref="WebSocketOpcodeType.Close"/>, or <see cref="WebSocketOpcodeType.Pong"/>,
+    /// or when it is <see cref="WebSocketOpcodeType.Pong"/> and <paramref name="data"/> is longer than the 125 bytes the WebSocket protocol allows.</exception>
     /// <remarks>
     /// <para>
     /// Convenience overloads for encoding text data as text WebSocket frames are intentionally not provided.
@@ -96,9 +99,14 @@ public class WebSocketFrame
             throw new ArgumentNullException(nameof(data));
         }
 
-        if (opcode != WebSocketOpcodeType.Text && opcode != WebSocketOpcodeType.Binary && opcode != WebSocketOpcodeType.Close)
+        if (opcode != WebSocketOpcodeType.Text && opcode != WebSocketOpcodeType.Binary && opcode != WebSocketOpcodeType.Close && opcode != WebSocketOpcodeType.Pong)
         {
-            throw new ArgumentException("Text, Binary, or Close opcode is required for byte array encoding.", nameof(opcode));
+            throw new ArgumentException("Text, Binary, Close, or Pong opcode is required for byte array encoding.", nameof(opcode));
+        }
+
+        if (opcode == WebSocketOpcodeType.Pong && data.Length > MaximumControlFramePayloadLength)
+        {
+            throw new ArgumentException($"The data of a Pong frame cannot be longer than {MaximumControlFramePayloadLength} bytes.", nameof(data));
         }
 
         if (opcode == WebSocketOpcodeType.Close)

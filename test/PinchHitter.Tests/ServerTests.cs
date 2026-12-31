@@ -948,6 +948,79 @@ public class ServerTests
         Assert.Equal("one two", await received.Task.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public async Task TestServerAnswersWebSocketPings()
+    {
+        await using Server server = new();
+        await server.StartAsync();
+        using TcpClient client = await ConnectRawWebSocketAsync(server);
+        ConcurrentQueue<string> received = [];
+        server.OnDataReceived.AddObserver((e) => received.Enqueue(e.Data));
+        ConcurrentQueue<string> sent = [];
+        server.OnDataSent.AddObserver((e) => sent.Enqueue(e.Data));
+
+        // The first ping is between the frames of a message. A pong has the same payload as its ping.
+        string longPayload = new('x', 125);
+        await client.GetStream().WriteAsync(BuildFrames((0x01, "one "), (0x89, "ping"), (0x80, "two"), (0x89, ""), (0x89, longPayload)), TestContext.Current.CancellationToken);
+        byte[] expected = [0x8A, 4, .. "ping"u8, 0x8A, 0, 0x8A, 125, .. Encoding.UTF8.GetBytes(longPayload)];
+        byte[] actual = new byte[expected.Length];
+        await client.GetStream().ReadExactlyAsync(actual, TestContext.Current.CancellationToken).AsTask().WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        Assert.Equal(expected, actual);
+
+        // Stopping the server waits for it to finish processing, so any event has been raised.
+        await server.StopAsync();
+        Assert.Equal(["one two"], received);
+        Assert.DoesNotContain(sent, data => data.Contains("ping") || data.Contains(longPayload));
+    }
+
+    [Fact]
+    public async Task TestServerClosesConnectionWhenWebSocketPingIsTooLong()
+    {
+        await using Server server = new();
+        await server.StartAsync();
+        using TcpClient client = await ConnectRawWebSocketAsync(server);
+        await client.GetStream().WriteAsync(BuildFrames((0x89, new string('x', 126))), TestContext.Current.CancellationToken);
+        int bytesRead = await client.GetStream().ReadAsync(new byte[1], TestContext.Current.CancellationToken).AsTask().WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        Assert.Equal(0, bytesRead);
+    }
+
+    [Fact]
+    public async Task TestServerDoesNotWriteToConnectionConcurrently()
+    {
+        // Holds the first write that a test makes, so that a second is requested during it.
+        TaskCompletionSource firstWriteStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource finishFirstWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConcurrentQueue<string> writes = [];
+        await using ReadTrackingTestServer server = new()
+        {
+            OnWritten = async (data) =>
+            {
+                string text = Encoding.UTF8.GetString(data);
+                if (text.EndsWith("first"))
+                {
+                    firstWriteStarted.SetResult();
+                    await finishFirstWrite.Task;
+                    writes.Enqueue("first");
+                }
+                else if (text.EndsWith("second"))
+                {
+                    writes.Enqueue("second");
+                }
+            },
+        };
+        await server.StartAsync();
+        string connectionId = string.Empty;
+        server.OnClientConnected.AddObserver((e) => { connectionId = e.ConnectionId; });
+        using TcpClient client = await ConnectRawWebSocketAsync(server);
+
+        Task first = server.SendWebSocketDataAsync(connectionId, "first");
+        await firstWriteStarted.Task.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        Task second = server.SendWebSocketDataAsync(connectionId, "second");
+        finishFirstWrite.SetResult();
+        await Task.WhenAll(first, second).WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        Assert.Equal(["first", "second"], writes);
+    }
+
     [Theory]
     [InlineData(0x81, 0x80)]
     [InlineData(0x01, 0x81)]

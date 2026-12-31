@@ -88,6 +88,8 @@ public class Server : IAsyncDisposable
     /// For HTTP/2 connections, this event is raised once for each complete response, with data that represents
     /// the response in the style of HTTP/1.1. This is not the data sent to the client, which is binary.
     /// Requests are processed concurrently, so observers can be called concurrently for a single connection.
+    /// For WebSocket connections, the server answers pings from the client automatically, and does not raise
+    /// this event when it does.
     /// </remarks>
     public ServerObservableEvent<ServerDataSentEventArgs> OnDataSent => this.onServerDataSentEvent;
 
