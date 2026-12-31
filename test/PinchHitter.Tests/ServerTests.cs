@@ -263,6 +263,45 @@ public class ServerTests
         Assert.Equal(content, received);
     }
 
+    [Theory]
+    [InlineData("/", "close", "200 OK")]
+    [InlineData("/", "TE, Close", "200 OK")]
+    [InlineData("/missing", "close", "404 Not Found")]
+    [InlineData("/failing", "close", "500 Internal Server Error")]
+    [InlineData("/closing", "keep-alive", "200 OK")]
+    public async Task TestServerClosesConnectionAfterResponseWhenRequested(string path, string connectionHeader, string expectedStatus)
+    {
+        await using Server server = new();
+        await server.StartAsync();
+        server.RegisterHandler("/", new WebResourceRequestHandler("</html>"));
+        server.RegisterHandler("/closing", new ConnectionClosingRequestHandler());
+        WebResourceRequestHandler failingHandler = new("</html>");
+        failingHandler.OnRequestHandling.AddObserver((Action<RequestHandlingEventArgs>)(_ => throw new InvalidOperationException("Simulated failure")));
+        server.RegisterHandler("/failing", failingHandler);
+        using TcpClient client = new();
+        await client.ConnectAsync("127.0.0.1", server.Port, TestContext.Current.CancellationToken);
+        string response = await ExchangeAsync(client, $"GET {path} HTTP/1.1\r\nHost: example.com\r\nConnection: {connectionHeader}\r\n\r\n", "</html>");
+        Assert.StartsWith($"HTTP/1.1 {expectedStatus}\r\n", response);
+        Assert.Contains("\r\nConnection: close\r\n", response);
+        int bytesRead = await client.GetStream().ReadAsync(new byte[1], TestContext.Current.CancellationToken).AsTask().WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        Assert.Equal(0, bytesRead);
+    }
+
+    [Fact]
+    public async Task TestRequestHandledEventReportsThatConnectionWillClose()
+    {
+        await using Server server = new();
+        await server.StartAsync();
+        WebResourceRequestHandler handler = new("hello world");
+        string? connectionHeader = null;
+        handler.OnRequestHandled.AddObserver((e) => { connectionHeader = Assert.Single(e.Headers["Connection"]); });
+        server.RegisterHandler("/", handler);
+        using HttpClient client = new() { Timeout = TestSignal.Timeout };
+        client.DefaultRequestHeaders.ConnectionClose = true;
+        Assert.Equal("hello world", await client.GetStringAsync($"http://localhost:{server.Port}/", TestContext.Current.CancellationToken));
+        Assert.Equal("close", connectionHeader);
+    }
+
     [Fact]
     public async Task TestServerCanDecodeCharacterSplitBetweenChunks()
     {
@@ -308,6 +347,7 @@ public class ServerTests
         await client.ConnectAsync("127.0.0.1", server.Port, TestContext.Current.CancellationToken);
         string response = await ExchangeAsync(client, $"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: {transferEncoding}\r\n\r\n{content}", "</html>");
         Assert.StartsWith("HTTP/1.1 400 Bad Request\r\n", response);
+        Assert.Contains("\r\nConnection: close\r\n", response);
         int bytesRead = await client.GetStream().ReadAsync(new byte[1], TestContext.Current.CancellationToken).AsTask().WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         Assert.Equal(0, bytesRead);
     }
@@ -2210,6 +2250,16 @@ public class ServerTests
         // rather than as an ephemeral key. This is required on Windows (Schannel) for
         // SslStream.AuthenticateAsServerAsync to succeed.
         return X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pfx), password: null);
+    }
+
+    private class ConnectionClosingRequestHandler() : WebResourceRequestHandler("</html>")
+    {
+        protected override async Task<HttpResponse> ProcessRequestAsync(HttpRequest request)
+        {
+            HttpResponse response = await base.ProcessRequestAsync(request);
+            response.Headers["Connection"] = ["close"];
+            return response;
+        }
     }
 
     private class FailingRequestProcessor : HttpRequestProcessor

@@ -83,6 +83,11 @@ public class HttpRequest
     }
 
     /// <summary>
+    /// Gets a value indicating whether the client asked to close the connection after the response to this HTTP request.
+    /// </summary>
+    internal bool IsConnectionCloseRequested => !this.IsWebSocketHandshakeRequest && this.headers.HasToken("Connection", "close");
+
+    /// <summary>
     /// Parses an incoming HTTP request received over a connection that is not secured with SSL/TLS.
     /// </summary>
     /// <param name="rawRequest">The string containing the HTTP request.</param>

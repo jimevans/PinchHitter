@@ -397,12 +397,6 @@ internal class ClientConnection
             }
 
             await this.ProcessHttpRequestAsync(requestData).ConfigureAwait(false);
-            if (!requestData.IsValid)
-            {
-                // The connection must be closed, because there is no way to know where the next request starts.
-                this.State = WebSocketState.Closed;
-            }
-
             return true;
         }
 
@@ -440,7 +434,7 @@ internal class ClientConnection
             // An error in a request handler, of any kind, must not leave the client without a response.
             await this.LogMessageAsync($"HTTP/1.1 request failed: {e.Message}").ConfigureAwait(false);
             response = await new InternalServerErrorRequestHandler().HandleRequestAsync(this.connectionId, request).ConfigureAwait(false);
-            await this.SendResponseAsync(request, response).ConfigureAwait(false);
+            await this.SendResponseAsync(request, response, requestData.IsValid).ConfigureAwait(false);
             return;
         }
 
@@ -449,9 +443,9 @@ internal class ClientConnection
             this.State = WebSocketState.Connecting;
         }
 
-        await this.SendResponseAsync(request, response).ConfigureAwait(false);
+        await this.SendResponseAsync(request, response, requestData.IsValid).ConfigureAwait(false);
 
-        if (request.IsWebSocketHandshakeRequest)
+        if (this.State == WebSocketState.Connecting)
         {
             this.State = WebSocketState.Open;
             this.webSocketOpenedTaskCompletionSource.TrySetResult(true);
@@ -526,10 +520,22 @@ internal class ClientConnection
         }
     }
 
-    private async Task SendResponseAsync(HttpRequest request, HttpResponse response)
+    private async Task SendResponseAsync(HttpRequest request, HttpResponse response, bool canContinue)
     {
+        // Either end can ask for the connection to be closed after the response. It must also be closed
+        // after an invalid request, because there is no way to know where the next request starts.
+        bool isClosing = !canContinue || request.IsConnectionCloseRequested || response.Headers.HasToken("Connection", "close");
+        if (isClosing)
+        {
+            response.Headers["Connection"] = ["close"];
+        }
+
         // The client does not expect a body in the response to a HEAD request, and would take it to be the start of the next response.
         await this.SendDataAsync(response.ToByteArray(request.Method != HttpRequestMethod.Head)).ConfigureAwait(false);
+        if (isClosing)
+        {
+            this.State = WebSocketState.Closed;
+        }
     }
 
     private async Task SendCloseFrameAsync(string message)
