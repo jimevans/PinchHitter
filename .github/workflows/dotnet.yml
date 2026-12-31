@@ -25,9 +25,13 @@ jobs:
     - name: Build
       run: dotnet build --no-restore
     - name: Test
-      run: dotnet test --no-build --verbosity normal -p:CollectCoverage=true -p:CoverletOutputFormat=lcov -p:CoverletOutput=../coverage/lcov
+      run: >
+        dotnet test --project test/PinchHitter.Tests --no-build --verbosity normal
+        --coverlet --coverlet-output-format lcov
+        --coverlet-include "[PinchHitter]*"
+        --results-directory test/coverage --coverlet-file-prefix lcov
     - name: Upload code coverage
-      uses: coverallsapp/github-action@master
+      uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2
       with:
         github-token: ${{ secrets.GITHUB_TOKEN }}
-        path-to-lcov: ./test/coverage/lcov.info
+        files: test/coverage/lcov.*.info
