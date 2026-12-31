@@ -5,8 +5,6 @@
 
 namespace PinchHitter;
 
-using System.Text;
-
 /// <summary>
 /// Represents a web page of HTML content.
 /// </summary>
