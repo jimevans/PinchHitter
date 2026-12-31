@@ -323,6 +323,28 @@ public class Http2Tests
         Assert.Contains("content-length\u000211", headers.Text);
     }
 
+    [Theory]
+    [InlineData("expect", "100-continue", true, "200")]
+    [InlineData("expect", "other", false, "200")]
+    [InlineData("accept", "100-continue", false, "200")]
+    [InlineData("expect", "100-Continue", false, "100")]
+    public async Task TestServerSendsContinueOnlyWhenClientIsWaiting(string name, string value, bool endStream, string expectedStatus)
+    {
+        await using Server server = await StartServerAsync();
+        server.RegisterHandler("/", HttpRequestMethod.Post, new WebResourceRequestHandler("hello world"));
+        byte[] block = EncodeHeaders((":method", "POST"), (":scheme", "http"), (":path", "/"), (":authority", "example.com"), (name, value));
+        using Http2TestClient client = await ConnectAsync(server, CreateFrame(Headers, (byte)(EndHeaders | (endStream ? EndStream : 0)), 1, block));
+        if (!endStream)
+        {
+            // Any frame telling the client to continue is sent before this is processed.
+            await client.SendAsync(CreateFrame(Data, EndStream, 1, "body"u8.ToArray()));
+        }
+
+        TestFrame headers = await client.ReadFrameAsync(Headers);
+        Assert.Equal(EndHeaders, headers.Flags);
+        Assert.Contains($":status\u0003{expectedStatus}", headers.Text);
+    }
+
     [Fact]
     public async Task TestServerRespondsToUnsupportedMethodWithBadRequest()
     {

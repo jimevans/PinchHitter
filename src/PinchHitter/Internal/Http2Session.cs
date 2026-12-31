@@ -301,6 +301,12 @@ internal sealed class Http2Session
             }
 
             stream = this.OpenStream(frame.StreamId, requestHead);
+            if (!this.headerBlockEndsStream && headers.Any(header => header.Key == "expect" && header.Value.Equals("100-continue", StringComparison.OrdinalIgnoreCase)))
+            {
+                // The client is waiting to be told to send the body.
+                byte[] block = HpackEncoder.Encode([new(":status", "100")]);
+                await this.SendFramesAsync(new Http2Frame(Http2FrameType.Headers, Http2FrameFlags.EndHeaders, frame.StreamId, block)).ConfigureAwait(false);
+            }
         }
         else
         {

@@ -44,6 +44,9 @@ internal class ClientConnection
     private int ignoreCloseRequestFlag = 0;
     private Http2Session? http2Session;
 
+    // Whether the client has been told to send the body of the request currently being received.
+    private bool isContinueSent;
+
     // The data of a WebSocket message of which the last frame has not been received.
     private List<byte>? messageData;
     private WebSocketOpcodeType messageOpcode;
@@ -393,8 +396,11 @@ internal class ClientConnection
             Http1RequestData? requestData = Http1RequestData.TakeFrom(pending);
             if (requestData is null)
             {
+                await this.SendContinueIfExpectedAsync(pending).ConfigureAwait(false);
                 return false;
             }
+
+            this.isContinueSent = false;
 
             await this.ProcessHttpRequestAsync(requestData).ConfigureAwait(false);
             return true;
@@ -409,6 +415,21 @@ internal class ClientConnection
         pending.RemoveRange(0, frameLength);
         await this.ProcessWebSocketFrameAsync(frameData).ConfigureAwait(false);
         return true;
+    }
+
+    private async Task SendContinueIfExpectedAsync(List<byte> pending)
+    {
+        if (this.isContinueSent || !Http1RequestData.IsContinueExpected(pending))
+        {
+            return;
+        }
+
+        // Whether this is needed depends on how the data arrives, and it is not the response to the
+        // request, so we purposefully only log it, without notifying of data being sent.
+        this.isContinueSent = true;
+        byte[] data = Encoding.UTF8.GetBytes("HTTP/1.1 100 Continue\r\n\r\n");
+        await this.WriteAsync(data).ConfigureAwait(false);
+        await this.LogMessageAsync($"SEND {data.Length} bytes").ConfigureAwait(false);
     }
 
     /// <summary>
