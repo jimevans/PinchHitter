@@ -21,7 +21,7 @@ internal static class TestSignal
     /// <returns>The task object representing the asynchronous operation.</returns>
     public static async Task WaitForSignalAsync(this SemaphoreSlim signal, [CallerArgumentExpression(nameof(signal))] string name = "")
     {
-        bool signaled = await signal.WaitAsync(Timeout);
-        Assert.That(signaled, Is.True, $"Timed out waiting for {name}");
+        bool signaled = await signal.WaitAsync(Timeout, TestContext.Current.CancellationToken);
+        Assert.True(signaled, $"Timed out waiting for {name}");
     }
 }

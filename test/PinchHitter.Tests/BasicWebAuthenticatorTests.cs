@@ -2,10 +2,9 @@ namespace PinchHitter;
 
 using System.Text;
 
-[TestFixture]
 public class BasicWebAuthenticatorTests
 {
-    [Test]
+    [Fact]
     public void TestCanAuthenticate()
     {
         string userName = "user";
@@ -13,10 +12,10 @@ public class BasicWebAuthenticatorTests
         string base64EncodedString = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{userName}:{password}"));
 
         BasicWebAuthenticator authenticator = new(userName, password);
-        Assert.That(authenticator.IsAuthenticated($"Basic {base64EncodedString}"), Is.True);
+        Assert.True(authenticator.IsAuthenticated($"Basic {base64EncodedString}"));
     }
 
-    [Test]
+    [Fact]
     public void TestInvalidValueDoesNotAuthenticate()
     {
         string userName = "user";
@@ -24,10 +23,10 @@ public class BasicWebAuthenticatorTests
         string base64EncodedString = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{userName}:incorrectPassword"));
 
         BasicWebAuthenticator authenticator = new(userName, password);
-        Assert.That(authenticator.IsAuthenticated($"Basic {base64EncodedString}"), Is.False);
+        Assert.False(authenticator.IsAuthenticated($"Basic {base64EncodedString}"));
     }
 
-    [Test]
+    [Fact]
     public void TestInvalidHeaderFormatDoesNotAuthenticate()
     {
         string userName = "user";
@@ -35,6 +34,6 @@ public class BasicWebAuthenticatorTests
         string base64EncodedString = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{userName}:{password}"));
 
         BasicWebAuthenticator authenticator = new(userName, password);
-        Assert.That(authenticator.IsAuthenticated($"{base64EncodedString}"), Is.False);
+        Assert.False(authenticator.IsAuthenticated($"{base64EncodedString}"));
     }
 }

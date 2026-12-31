@@ -8,25 +8,22 @@ namespace PinchHitter;
 using System.Buffers.Binary;
 using System.Text;
 
-[TestFixture]
 public class WebSocketFrameTests
 {
-    [Test]
+    [Fact]
     public void TestCanEncodeShortTextFrame()
     {
         // "hello" = 5 bytes, fits in single-byte length (≤125)
         WebSocketFrame frame = WebSocketFrame.Encode(Encoding.UTF8.GetBytes("hello"), WebSocketOpcodeType.Text);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(frame.Opcode, Is.EqualTo(WebSocketOpcodeType.Text));
-            Assert.That(frame.Data[0], Is.EqualTo(0x81)); // FIN + Text opcode
-            Assert.That(frame.Data[1], Is.EqualTo(0x05)); // payload length = 5
-            Assert.That(Encoding.UTF8.GetString(frame.Data, 2, 5), Is.EqualTo("hello"));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketOpcodeType.Text, frame.Opcode),
+            () => Assert.Equal(0x81, frame.Data[0]), // FIN + Text opcode
+            () => Assert.Equal(0x05, frame.Data[1]), // payload length = 5
+            () => Assert.Equal("hello", Encoding.UTF8.GetString(frame.Data, 2, 5)));
     }
 
-    [Test]
+    [Fact]
     public void TestCanEncodeMediumTextFrame()
     {
         // 126 bytes triggers the two-byte length encoding path (126–65535)
@@ -34,17 +31,15 @@ public class WebSocketFrameTests
         WebSocketFrame frame = WebSocketFrame.Encode(Encoding.UTF8.GetBytes(data), WebSocketOpcodeType.Text);
 
         ushort encodedLength = BinaryPrimitives.ReadUInt16BigEndian(new ReadOnlySpan<byte>(frame.Data, 2, sizeof(ushort)));
-        Assert.Multiple(() =>
-        {
-            Assert.That(frame.Opcode, Is.EqualTo(WebSocketOpcodeType.Text));
-            Assert.That(frame.Data[0], Is.EqualTo(0x81)); // FIN + Text opcode
-            Assert.That(frame.Data[1], Is.EqualTo(0x7E)); // length indicator = 126
-            Assert.That(encodedLength, Is.EqualTo(126));
-            Assert.That(Encoding.UTF8.GetString(frame.Data, 4, 126), Is.EqualTo(data));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketOpcodeType.Text, frame.Opcode),
+            () => Assert.Equal(0x81, frame.Data[0]), // FIN + Text opcode
+            () => Assert.Equal(0x7E, frame.Data[1]), // length indicator = 126
+            () => Assert.Equal(126, encodedLength),
+            () => Assert.Equal(data, Encoding.UTF8.GetString(frame.Data, 4, 126)));
     }
 
-    [Test]
+    [Fact]
     public void TestCanEncodeMediumLargeTextFrame()
     {
         // 40,000 bytes is in the two-byte length range (126–65535) and above the
@@ -53,17 +48,15 @@ public class WebSocketFrameTests
         WebSocketFrame frame = WebSocketFrame.Encode(Encoding.UTF8.GetBytes(data), WebSocketOpcodeType.Text);
 
         ushort encodedLength = BinaryPrimitives.ReadUInt16BigEndian(new ReadOnlySpan<byte>(frame.Data, 2, sizeof(ushort)));
-        Assert.Multiple(() =>
-        {
-            Assert.That(frame.Opcode, Is.EqualTo(WebSocketOpcodeType.Text));
-            Assert.That(frame.Data[0], Is.EqualTo(0x81)); // FIN + Text opcode
-            Assert.That(frame.Data[1], Is.EqualTo(0x7E)); // length indicator = 126
-            Assert.That(encodedLength, Is.EqualTo(40000));
-            Assert.That(Encoding.UTF8.GetString(frame.Data, 4, 40000), Is.EqualTo(data));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketOpcodeType.Text, frame.Opcode),
+            () => Assert.Equal(0x81, frame.Data[0]), // FIN + Text opcode
+            () => Assert.Equal(0x7E, frame.Data[1]), // length indicator = 126
+            () => Assert.Equal(40000, encodedLength),
+            () => Assert.Equal(data, Encoding.UTF8.GetString(frame.Data, 4, 40000)));
     }
 
-    [Test]
+    [Fact]
     public void TestCanEncodeLongTextFrame()
     {
         // 65536 bytes triggers the eight-byte length encoding path (>65535)
@@ -71,57 +64,49 @@ public class WebSocketFrameTests
         WebSocketFrame frame = WebSocketFrame.Encode(Encoding.UTF8.GetBytes(data), WebSocketOpcodeType.Text);
 
         long encodedLength = BinaryPrimitives.ReadInt64BigEndian(new ReadOnlySpan<byte>(frame.Data, 2, sizeof(long)));
-        Assert.Multiple(() =>
-        {
-            Assert.That(frame.Opcode, Is.EqualTo(WebSocketOpcodeType.Text));
-            Assert.That(frame.Data[0], Is.EqualTo(0x81)); // FIN + Text opcode
-            Assert.That(frame.Data[1], Is.EqualTo(0x7F)); // length indicator = 127
-            Assert.That(encodedLength, Is.EqualTo(65536));
-            Assert.That(Encoding.UTF8.GetString(frame.Data, 10, 65536), Is.EqualTo(data));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketOpcodeType.Text, frame.Opcode),
+            () => Assert.Equal(0x81, frame.Data[0]), // FIN + Text opcode
+            () => Assert.Equal(0x7F, frame.Data[1]), // length indicator = 127
+            () => Assert.Equal(65536, encodedLength),
+            () => Assert.Equal(data, Encoding.UTF8.GetString(frame.Data, 10, 65536)));
     }
 
-    [Test]
+    [Fact]
     public void TestCanEncodeCloseFrame()
     {
         WebSocketFrame frame = WebSocketFrame.Encode(new byte[] { }, WebSocketOpcodeType.Close);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(frame.Opcode, Is.EqualTo(WebSocketOpcodeType.Close));
-            Assert.That(frame.Data, Is.EqualTo(new byte[] { 0x88, 0x00 }));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketOpcodeType.Close, frame.Opcode),
+            () => Assert.Equal(new byte[] { 0x88, 0x00 }, frame.Data));
     }
 
-    [Test]
+    [Fact]
     public void TestCanEncodeCloseFrameFromByteArray()
     {
         byte[] payload = [0x01, 0x02, 0x03];
         WebSocketFrame frame = WebSocketFrame.Encode(payload, WebSocketOpcodeType.Close);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(frame.Opcode, Is.EqualTo(WebSocketOpcodeType.Close));
-            Assert.That(frame.Data, Is.EqualTo(new byte[] { 0x88, 0x00 }));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketOpcodeType.Close, frame.Opcode),
+            () => Assert.Equal(new byte[] { 0x88, 0x00 }, frame.Data));
     }
 
-    [Test]
+    [Fact]
     public void TestCanEncodeShortBinaryFrame()
     {
         byte[] payload = [0x01, 0x02, 0x03, 0x04, 0x05];
         WebSocketFrame frame = WebSocketFrame.Encode(payload);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(frame.Opcode, Is.EqualTo(WebSocketOpcodeType.Binary));
-            Assert.That(frame.Data[0], Is.EqualTo(0x82)); // FIN + Binary opcode
-            Assert.That(frame.Data[1], Is.EqualTo(0x05)); // payload length = 5
-            Assert.That(frame.Data[2..7], Is.EqualTo(payload));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketOpcodeType.Binary, frame.Opcode),
+            () => Assert.Equal(0x82, frame.Data[0]), // FIN + Binary opcode
+            () => Assert.Equal(0x05, frame.Data[1]), // payload length = 5
+            () => Assert.Equal(payload, frame.Data[2..7]));
     }
 
-    [Test]
+    [Fact]
     public void TestCanEncodeMediumBinaryFrame()
     {
         byte[] payload = new byte[126];
@@ -134,17 +119,15 @@ public class WebSocketFrameTests
 
         ushort encodedLength = BinaryPrimitives.ReadUInt16BigEndian(new ReadOnlySpan<byte>(frame.Data, 2, sizeof(ushort)));
         byte[] decodedPayload = frame.Data[4..];
-        Assert.Multiple(() =>
-        {
-            Assert.That(frame.Opcode, Is.EqualTo(WebSocketOpcodeType.Binary));
-            Assert.That(frame.Data[0], Is.EqualTo(0x82)); // FIN + Binary opcode
-            Assert.That(frame.Data[1], Is.EqualTo(0x7E)); // length indicator = 126
-            Assert.That(encodedLength, Is.EqualTo(126));
-            Assert.That(decodedPayload, Is.EqualTo(payload));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketOpcodeType.Binary, frame.Opcode),
+            () => Assert.Equal(0x82, frame.Data[0]), // FIN + Binary opcode
+            () => Assert.Equal(0x7E, frame.Data[1]), // length indicator = 126
+            () => Assert.Equal(126, encodedLength),
+            () => Assert.Equal(payload, decodedPayload));
     }
 
-    [Test]
+    [Fact]
     public void TestCanEncodeLongBinaryFrame()
     {
         byte[] payload = new byte[65536];
@@ -157,103 +140,93 @@ public class WebSocketFrameTests
 
         long encodedLength = BinaryPrimitives.ReadInt64BigEndian(new ReadOnlySpan<byte>(frame.Data, 2, sizeof(long)));
         byte[] decodedPayload = frame.Data[10..];
-        Assert.Multiple(() =>
-        {
-            Assert.That(frame.Opcode, Is.EqualTo(WebSocketOpcodeType.Binary));
-            Assert.That(frame.Data[0], Is.EqualTo(0x82)); // FIN + Binary opcode
-            Assert.That(frame.Data[1], Is.EqualTo(0x7F)); // length indicator = 127
-            Assert.That(encodedLength, Is.EqualTo(65536));
-            Assert.That(decodedPayload, Is.EqualTo(payload));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketOpcodeType.Binary, frame.Opcode),
+            () => Assert.Equal(0x82, frame.Data[0]), // FIN + Binary opcode
+            () => Assert.Equal(0x7F, frame.Data[1]), // length indicator = 127
+            () => Assert.Equal(65536, encodedLength),
+            () => Assert.Equal(payload, decodedPayload));
     }
 
-    [Test]
+    [Fact]
     public void TestEncodeBinaryWithNullDataThrows()
     {
-        Assert.That(() => WebSocketFrame.Encode((byte[])null!), Throws.ArgumentNullException.With.Property("ParamName").EqualTo("data"));
+        Assert.Throws<ArgumentNullException>("data", () => WebSocketFrame.Encode((byte[])null!));
     }
 
-    [Test]
+    [Fact]
     public void TestEncodeBinaryWithInvalidOpcodeThrows()
     {
         byte[] payload = [0x01, 0x02, 0x03];
-        Assert.That(() => WebSocketFrame.Encode(payload, WebSocketOpcodeType.Ping), Throws.ArgumentException.With.Property("ParamName").EqualTo("opcode"));
+        Assert.Throws<ArgumentException>("opcode", () => WebSocketFrame.Encode(payload, WebSocketOpcodeType.Ping));
     }
 
-    [Test]
+    [Fact]
     public void TestCanDecodeShortMaskedTextFrame()
     {
         // "hello" masked with [0x12, 0x34, 0x56, 0x78] — single-byte length path
         byte[] buffer = BuildMaskedFrame(0x81, Encoding.UTF8.GetBytes("hello"), [0x12, 0x34, 0x56, 0x78]);
         WebSocketFrame frame = WebSocketFrame.Decode(buffer);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(frame.Opcode, Is.EqualTo(WebSocketOpcodeType.Text));
-            Assert.That(Encoding.UTF8.GetString(frame.Data), Is.EqualTo("hello"));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketOpcodeType.Text, frame.Opcode),
+            () => Assert.Equal("hello", Encoding.UTF8.GetString(frame.Data)));
     }
 
-    [Test]
+    [Fact]
     public void TestCanDecodeMediumMaskedTextFrame()
     {
         // 126 'a' bytes masked — two-byte length path (126–65535)
         byte[] buffer = BuildMaskedFrame(0x81, Encoding.UTF8.GetBytes(new string('a', 126)), [0x01, 0x02, 0x03, 0x04]);
         WebSocketFrame frame = WebSocketFrame.Decode(buffer);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(frame.Opcode, Is.EqualTo(WebSocketOpcodeType.Text));
-            Assert.That(Encoding.UTF8.GetString(frame.Data), Is.EqualTo(new string('a', 126)));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketOpcodeType.Text, frame.Opcode),
+            () => Assert.Equal(new string('a', 126), Encoding.UTF8.GetString(frame.Data)));
     }
 
-    [Test]
+    [Fact]
     public void TestCanDecodeMediumLargeMaskedTextFrame()
     {
         // 40,000 'a' bytes masked — two-byte length path, above the signed-short boundary (32767)
         byte[] buffer = BuildMaskedFrame(0x81, Encoding.UTF8.GetBytes(new string('a', 40000)), [0x01, 0x02, 0x03, 0x04]);
         WebSocketFrame frame = WebSocketFrame.Decode(buffer);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(frame.Opcode, Is.EqualTo(WebSocketOpcodeType.Text));
-            Assert.That(Encoding.UTF8.GetString(frame.Data), Is.EqualTo(new string('a', 40000)));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketOpcodeType.Text, frame.Opcode),
+            () => Assert.Equal(new string('a', 40000), Encoding.UTF8.GetString(frame.Data)));
     }
 
-    [Test]
+    [Fact]
     public void TestCanDecodeLongMaskedTextFrame()
     {
         // 65536 'a' bytes masked — eight-byte length path (>65535)
         byte[] buffer = BuildMaskedFrame(0x81, Encoding.UTF8.GetBytes(new string('a', 65536)), [0x01, 0x02, 0x03, 0x04]);
         WebSocketFrame frame = WebSocketFrame.Decode(buffer);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(frame.Opcode, Is.EqualTo(WebSocketOpcodeType.Text));
-            Assert.That(Encoding.UTF8.GetString(frame.Data), Is.EqualTo(new string('a', 65536)));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketOpcodeType.Text, frame.Opcode),
+            () => Assert.Equal(new string('a', 65536), Encoding.UTF8.GetString(frame.Data)));
     }
 
-    [Test]
+    [Fact]
     public void TestCanDecodeClosedConnectionFrame()
     {
         // Empty-payload close frame from client
         byte[] buffer = BuildMaskedFrame(0x88, [], [0x00, 0x00, 0x00, 0x00]);
         WebSocketFrame frame = WebSocketFrame.Decode(buffer);
 
-        Assert.That(frame.Opcode, Is.EqualTo(WebSocketOpcodeType.Close));
+        Assert.Equal(WebSocketOpcodeType.Close, frame.Opcode);
     }
 
-    [Test]
+    [Fact]
     public void TestInvalidFrameLengthThrows()
     {
-        Assert.That(() => WebSocketFrame.Decode(new byte[] { }), Throws.InstanceOf<ArgumentException>());
-        Assert.That(() => WebSocketFrame.Decode(new byte[] { 0x81 }), Throws.InstanceOf<ArgumentException>());
+        Assert.ThrowsAny<ArgumentException>(() => WebSocketFrame.Decode(new byte[] { }));
+        Assert.ThrowsAny<ArgumentException>(() => WebSocketFrame.Decode(new byte[] { 0x81 }));
     }
 
-    [Test]
+    [Fact]
     public void TestDecodeTruncatedSingleByteLengthFrameThrows()
     {
         // "hello" = 5 bytes; full frame needs 2 (header) + 4 (mask) + 5 (payload) = 11 bytes.
@@ -261,10 +234,12 @@ public class WebSocketFrameTests
         byte[] fullFrame = BuildMaskedFrame(0x81, Encoding.UTF8.GetBytes("hello"), [0x12, 0x34, 0x56, 0x78]);
         byte[] truncated = fullFrame[..10];
 
-        Assert.That(() => WebSocketFrame.Decode(truncated), Throws.InstanceOf<ArgumentException>().With.Message.Contain("too short").And.Property("ParamName").EqualTo("buffer"));
+        ArgumentException exception = Assert.ThrowsAny<ArgumentException>(() => WebSocketFrame.Decode(truncated));
+        Assert.Contains("too short", exception.Message);
+        Assert.Equal("buffer", exception.ParamName);
     }
 
-    [Test]
+    [Fact]
     public void TestDecodeTruncatedTwoByteLengthFrameThrows()
     {
         // 126-byte payload; full frame needs 4 (header) + 4 (mask) + 126 (payload) = 134 bytes.
@@ -272,10 +247,12 @@ public class WebSocketFrameTests
         byte[] fullFrame = BuildMaskedFrame(0x81, Encoding.UTF8.GetBytes(new string('a', 126)), [0x01, 0x02, 0x03, 0x04]);
         byte[] truncated = fullFrame[..133];
 
-        Assert.That(() => WebSocketFrame.Decode(truncated), Throws.InstanceOf<ArgumentException>().With.Message.Contain("too short").And.Property("ParamName").EqualTo("buffer"));
+        ArgumentException exception = Assert.ThrowsAny<ArgumentException>(() => WebSocketFrame.Decode(truncated));
+        Assert.Contains("too short", exception.Message);
+        Assert.Equal("buffer", exception.ParamName);
     }
 
-    [Test]
+    [Fact]
     public void TestDecodeTruncatedEightByteLengthFrameThrows()
     {
         // 65536-byte payload; full frame needs 10 (header) + 4 (mask) + 65536 (payload) = 65550 bytes.
@@ -283,25 +260,31 @@ public class WebSocketFrameTests
         byte[] fullFrame = BuildMaskedFrame(0x81, Encoding.UTF8.GetBytes(new string('a', 65536)), [0x01, 0x02, 0x03, 0x04]);
         byte[] truncated = fullFrame[..65549];
 
-        Assert.That(() => WebSocketFrame.Decode(truncated), Throws.InstanceOf<ArgumentException>().With.Message.Contain("too short").And.Property("ParamName").EqualTo("buffer"));
+        ArgumentException exception = Assert.ThrowsAny<ArgumentException>(() => WebSocketFrame.Decode(truncated));
+        Assert.Contains("too short", exception.Message);
+        Assert.Equal("buffer", exception.ParamName);
     }
 
-    [Test]
+    [Fact]
     public void TestDecodeBufferTooShortForMaskThrows()
     {
         // Single-byte length path: need at least 6 bytes (2 header + 4 mask). Provide 5.
         byte[] buffer = new byte[] { 0x81, 0x80, 0x12, 0x34, 0x56 }; // opcode, length=0, partial mask
 
-        Assert.That(() => WebSocketFrame.Decode(buffer), Throws.InstanceOf<ArgumentException>().With.Message.Contain("too short").And.Property("ParamName").EqualTo("buffer"));
+        ArgumentException exception = Assert.ThrowsAny<ArgumentException>(() => WebSocketFrame.Decode(buffer));
+        Assert.Contains("too short", exception.Message);
+        Assert.Equal("buffer", exception.ParamName);
     }
 
-    [Test]
+    [Fact]
     public void TestDecodeBufferWithIncompleteHeaderThrows()
     {
         // Single-byte length path: need at least 6 bytes (2 header + 4 mask). Provide 5.
         byte[] buffer = new byte[] { 0x81, 0xFE, 0x00 }; // opcode, length=126, invalid/incomplete header
 
-        Assert.That(() => WebSocketFrame.Decode(buffer), Throws.InstanceOf<ArgumentException>().With.Message.Contain("too short").And.Property("ParamName").EqualTo("buffer"));
+        ArgumentException exception = Assert.ThrowsAny<ArgumentException>(() => WebSocketFrame.Decode(buffer));
+        Assert.Contains("too short", exception.Message);
+        Assert.Equal("buffer", exception.ParamName);
     }
 
     /// <summary>

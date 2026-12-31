@@ -10,26 +10,23 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 
-[TestFixture]
 public class ServerTests
 {
-    [Test]
+    [Fact]
     public async Task TestServerCanProcessHttpRequests()
     {
         await using Server server = new();
         await server.StartAsync();
         server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
         using HttpClient client = new();
-        HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/");
-        string responseContent = await responseMessage.Content.ReadAsStringAsync();
-        Assert.Multiple(() =>
-        {
-            Assert.That(responseMessage.StatusCode, Is.EqualTo(HttpStatusCode.OK));
-            Assert.That(responseContent, Contains.Substring("hello world"));
-        });
+        HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/", TestContext.Current.CancellationToken);
+        string responseContent = await responseMessage.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Multiple(
+            () => Assert.Equal(HttpStatusCode.OK, responseMessage.StatusCode),
+            () => Assert.Contains("hello world", responseContent));
     }
 
-    [Test]
+    [Fact]
     public async Task TestCanInterceptIncomingHttpRequests()
     {
         await using Server server = new();
@@ -42,12 +39,12 @@ public class ServerTests
             receivedData = e.Data;
         });
         using HttpClient client = new();
-        HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/");
-        string responseContent = await responseMessage.Content.ReadAsStringAsync();
-        Assert.That(receivedData, Does.StartWith("GET / HTTP/1.1"));
+        HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/", TestContext.Current.CancellationToken);
+        string responseContent = await responseMessage.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.StartsWith("GET / HTTP/1.1", receivedData);
     }
 
-    [Test]
+    [Fact]
     public async Task TestCanInterceptIncomingHttpResponses()
     {
         await using Server server = new();
@@ -67,15 +64,15 @@ public class ServerTests
         });
 
         using HttpClient client = new();
-        HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/");
-        ClientConnectionEventArgs connection = await connectionTaskCompletionSource.Task.WaitAsync(TestSignal.Timeout);
-        ServerDataSentEventArgs dataSent = await dataSentTaskCompletionSource.Task.WaitAsync(TestSignal.Timeout);
-        string responseContent = await responseMessage.Content.ReadAsStringAsync();
-        Assert.That(dataSent.ConnectionId, Is.EqualTo(connection.ConnectionId));
-        Assert.That(dataSent.Data, Does.StartWith("HTTP/1.1 200 OK"));
+        HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/", TestContext.Current.CancellationToken);
+        ClientConnectionEventArgs connection = await connectionTaskCompletionSource.Task.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        ServerDataSentEventArgs dataSent = await dataSentTaskCompletionSource.Task.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        string responseContent = await responseMessage.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(connection.ConnectionId, dataSent.ConnectionId);
+        Assert.StartsWith("HTTP/1.1 200 OK", dataSent.Data);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanInitiateCloseForHttpConnection()
     {
         await using Server server = new();
@@ -99,19 +96,16 @@ public class ServerTests
 
         server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
         using HttpClient client = new();
-        HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/");
+        HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/", TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
-        string responseContent = await responseMessage.Content.ReadAsStringAsync();
+        string responseContent = await responseMessage.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
 
         await server.DisconnectAsync(connectionId);
         await disconnectionEvent.WaitForSignalAsync();
-        Assert.Multiple(() =>
-        {
-            Assert.That(async () => await server.DisconnectAsync(connectionId), Throws.InstanceOf<PinchHitterException>());
-        });
+        await Assert.ThrowsAnyAsync<PinchHitterException>(async () => await server.DisconnectAsync(connectionId));
     }
 
-    [Test]
+    [Fact]
     public async Task TestConnectionReceiveDataLoopHandlesOperationCanceledException()
     {
         // Add an observer that throws OperationCanceledException when data is received.
@@ -143,7 +137,7 @@ public class ServerTests
         using HttpClient client = new();
         try
         {
-            _ = await client.GetAsync($"http://localhost:{server.Port}/");
+            _ = await client.GetAsync($"http://localhost:{server.Port}/", TestContext.Current.CancellationToken);
         }
         catch (HttpRequestException)
         {
@@ -153,118 +147,116 @@ public class ServerTests
         await disconnectionEvent.WaitForSignalAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestShutdownWithoutReceivingRequest()
     {
         await using Server server = new();
         await server.StartAsync();
-        Assert.That(async () => await server.StopAsync(), Throws.Nothing);
+        await server.StopAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestCanStartAsync()
     {
         await using Server localServer = new();
-        Assert.That(async () => await localServer.StartAsync(), Throws.Nothing);
+        await localServer.StartAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestCallingStartAsyncMultipleTimesThrows()
     {
         await using Server localServer = new();
-        Assert.That(async () => await localServer.StartAsync(), Throws.Nothing);
-        Assert.That(async () => await localServer.StartAsync(), Throws.InstanceOf<InvalidOperationException>());
+        await localServer.StartAsync();
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(async () => await localServer.StartAsync());
     }
 
-    [Test]
+    [Fact]
     public async Task TestCanStartAsyncAfterStopAsync()
     {
         await using Server localServer = new();
-        Assert.That(async () => await localServer.StartAsync(), Throws.Nothing);
-        Assert.That(async () => await localServer.StopAsync(), Throws.Nothing);
-        Assert.That(async () => await localServer.StartAsync(), Throws.Nothing);
+        await localServer.StartAsync();
+        await localServer.StopAsync();
+        await localServer.StartAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestCanStopAsync()
     {
         await using Server server = new();
         await server.StartAsync();
-        Assert.That(async () => await server.StopAsync(), Throws.Nothing);
+        await server.StopAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestCanCallStopAsyncMultipleTimes()
     {
         await using Server server = new();
         await server.StartAsync();
-        Assert.That(async () => await server.StopAsync(), Throws.Nothing);
-        Assert.That(async () => await server.StopAsync(), Throws.Nothing);
+        await server.StopAsync();
+        await server.StopAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestCanDisposeAsync()
     {
         await using Server server = new();
         await server.StartAsync();
-        Assert.That(async () => await server.DisposeAsync(), Throws.Nothing);
+        await server.DisposeAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestCanDisposeRepeatedly()
     {
         await using Server server = new();
         await server.StartAsync();
-        Assert.That(async () => await server.DisposeAsync(), Throws.Nothing);
-        Assert.That(async () => await server.DisposeAsync(), Throws.Nothing);
+        await server.DisposeAsync();
+        await server.DisposeAsync();
    }
 
-    [Test]
+    [Fact]
     public async Task TestCannotExecuteMethodsAfterDispose()
     {
         await using Server server = new();
         await server.StartAsync();
         await server.DisposeAsync();
-        Assert.Multiple(() =>
-        {
-            Assert.That(async () => await server.StartAsync(), Throws.InstanceOf<ObjectDisposedException>());
-            Assert.That(async () => await server.StopAsync(), Throws.InstanceOf<ObjectDisposedException>());
-            Assert.That(async () => await server.SendWebSocketDataAsync("connectionId", "data"), Throws.InstanceOf<ObjectDisposedException>());
-            Assert.That(async () => await server.SendWebSocketDataAsync("connectionId", new byte[] { 0x01, 0x02 }), Throws.InstanceOf<ObjectDisposedException>());
-            Assert.That(() => server.RegisterHandler("/url", new WebResourceRequestHandler("response")), Throws.InstanceOf<ObjectDisposedException>());
-            Assert.That(() => server.RegisterHandler("/url", HttpRequestMethod.Get, new WebResourceRequestHandler("response")), Throws.InstanceOf<ObjectDisposedException>());
-            Assert.That(() => server.IgnoreCloseConnectionRequest("connectionId", true), Throws.InstanceOf<ObjectDisposedException>());
-        });
+        await Assert.MultipleAsync(
+            async () => await Assert.ThrowsAnyAsync<ObjectDisposedException>(async () => await server.StartAsync()),
+            async () => await Assert.ThrowsAnyAsync<ObjectDisposedException>(async () => await server.StopAsync()),
+            async () => await Assert.ThrowsAnyAsync<ObjectDisposedException>(async () => await server.SendWebSocketDataAsync("connectionId", "data")),
+            async () => await Assert.ThrowsAnyAsync<ObjectDisposedException>(async () => await server.SendWebSocketDataAsync("connectionId", new byte[] { 0x01, 0x02 })),
+            () => { Assert.ThrowsAny<ObjectDisposedException>(() => server.RegisterHandler("/url", new WebResourceRequestHandler("response"))); return Task.CompletedTask; },
+            () => { Assert.ThrowsAny<ObjectDisposedException>(() => server.RegisterHandler("/url", HttpRequestMethod.Get, new WebResourceRequestHandler("response"))); return Task.CompletedTask; },
+            () => { Assert.ThrowsAny<ObjectDisposedException>(() => server.IgnoreCloseConnectionRequest("connectionId", true)); return Task.CompletedTask; });
     }
 
-    [Test]
+    [Fact]
     public async Task TestStopAsyncWhenStoppingListenerThrowsObjectDisposedException()
     {
         await using SocketAcceptanceTestServer server = new();
         await server.StartAsync();
         server.ExceptionToThrowInAccept = new ObjectDisposedException(nameof(Server));
-        Assert.That(async () => await server.StopAsync(), Throws.Nothing);
+        await server.StopAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestStopAsyncWhenStoppingListenerThrowsSocketException()
     {
         await using SocketAcceptanceTestServer server = new();
         await server.StartAsync();
         server.ExceptionToThrowInAccept = new SocketException();
-        Assert.That(async () => await server.StopAsync(), Throws.Nothing);
+        await server.StopAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestStopAsyncWhenStoppingListenerThrowsOperationCanceledException()
     {
         await using SocketAcceptanceTestServer server = new();
         await server.StartAsync();
         server.ExceptionToThrowInAccept = new OperationCanceledException();
-        Assert.That(async () => await server.StopAsync(), Throws.Nothing);
+        await server.StopAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestCanStopServerThatIsAboutToAcceptConnection()
     {
         await using HeldAcceptTestServer server = new();
@@ -273,10 +265,10 @@ public class ServerTests
         // StopAsync has stopped the listener by the time it returns its task, and then waits for the accept loop.
         Task stopTask = server.StopAsync();
         server.ReleaseAccept();
-        await stopTask.WaitAsync(TestSignal.Timeout);
+        await stopTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
     }
 
-    [Test]
+    [Fact]
     public async Task TestStopAsyncAwaitsConnectionTeardown()
     {
         await using Server server = new();
@@ -297,15 +289,15 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
 
         await server.StopAsync();
 
-        Assert.That(disconnectedEventFired, Is.True);
+        Assert.True(disconnectedEventFired);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerClosesConnectionAcceptedAfterStop()
     {
         await using Server server = new();
@@ -322,7 +314,7 @@ public class ServerTests
             connectionProcessed.Release();
         });
         using TcpClient tcpClient = new();
-        await tcpClient.ConnectAsync(IPAddress.Loopback, server.Port);
+        await tcpClient.ConnectAsync(IPAddress.Loopback, server.Port, TestContext.Current.CancellationToken);
         await connectionProcessed.WaitForSignalAsync();
 
         NetworkStream stream = tcpClient.GetStream();
@@ -330,17 +322,17 @@ public class ServerTests
         int bytesRead = 0;
         try
         {
-            bytesRead = await stream.ReadAsync(buffer.AsMemory(0, 1)).AsTask().WaitAsync(TestSignal.Timeout);
+            bytesRead = await stream.ReadAsync(buffer.AsMemory(0, 1), TestContext.Current.CancellationToken).AsTask().WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         }
         catch (IOException)
         {
             // socket.Close() sends a TCP RST; an IOException is an acceptable close signal.
         }
 
-        Assert.That(bytesRead, Is.Zero);
+        Assert.Equal(0, bytesRead);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerDoesNotSendBadRequestOnPeerDisconnect()
     {
         await using Server server = new();
@@ -362,28 +354,25 @@ public class ServerTests
         });
 
         TcpClient tcpClient = new();
-        await tcpClient.ConnectAsync(IPAddress.Loopback, server.Port);
+        await tcpClient.ConnectAsync(IPAddress.Loopback, server.Port, TestContext.Current.CancellationToken);
         tcpClient.Close();
 
         await disconnectedEvent.WaitForSignalAsync();
-        Assert.Multiple(() =>
-        {
-            Assert.That(dataSent, Is.False);
-        });
+        Assert.False(dataSent);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanRespondToWebSocketCloseRequest()
     {
         await using Server server = new();
         await server.StartAsync();
 
         ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
+        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", TestContext.Current.CancellationToken);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanSimulateIgnoringWebSocketCloseRequest()
     {
         await using Server server = new();
@@ -398,18 +387,16 @@ public class ServerTests
         });
 
         ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
 
         server.IgnoreCloseConnectionRequest(connectionId, true);
-        Assert.Multiple(() =>
-        {
-            Assert.That(async () => await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", CancellationToken.None), Throws.InstanceOf<WebSocketException>().With.Property("WebSocketErrorCode").EqualTo(WebSocketError.ConnectionClosedPrematurely));
-            Assert.That(socket.State, Is.EqualTo(WebSocketState.Aborted));
-        });
+        WebSocketException exception = await Assert.ThrowsAnyAsync<WebSocketException>(async () => await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", TestContext.Current.CancellationToken));
+        Assert.Equal(WebSocketError.ConnectionClosedPrematurely, exception.WebSocketErrorCode);
+        Assert.Equal(WebSocketState.Aborted, socket.State);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanSimulateReenablingWebSocketCloseRequest()
     {
         await using Server server = new();
@@ -424,16 +411,16 @@ public class ServerTests
         });
 
         ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
 
         server.IgnoreCloseConnectionRequest(connectionId, true);
         server.IgnoreCloseConnectionRequest(connectionId, false);
-        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", CancellationToken.None);
-            Assert.That(socket.State, Is.EqualTo(WebSocketState.Closed));
+        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", TestContext.Current.CancellationToken);
+        Assert.Equal(WebSocketState.Closed, socket.State);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanInitiateWebSocketCloseRequest()
     {
         await using Server server = new();
@@ -449,20 +436,18 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
 
-        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken));
         await server.DisconnectAsync(connectionId);
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Close));
-            Assert.That(socket.State, Is.EqualTo(WebSocketState.CloseReceived));
-        });
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketMessageType.Close, result.MessageType),
+            () => Assert.Equal(WebSocketState.CloseReceived, socket.State));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanCompleteWebSocketCloseHandshakeWhenInitiatingClose()
     {
         await using Server server = new();
@@ -498,27 +483,25 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
 
-        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken));
         await server.DisconnectAsync(connectionId);
 
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
-        Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Close));
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        Assert.Equal(WebSocketMessageType.Close, result.MessageType);
 
         // Complete the close handshake from the client side.
-        await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Acknowledging close", CancellationToken.None);
+        await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Acknowledging close", TestContext.Current.CancellationToken);
 
         await disconnectedEvent.WaitForSignalAsync();
-        Assert.Multiple(() =>
-        {
-            Assert.That(socket.State, Is.EqualTo(WebSocketState.Closed));
-            Assert.That(closeFramesSent, Is.EqualTo(1));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketState.Closed, socket.State),
+            () => Assert.Equal(1, closeFramesSent));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerDisconnectWaitsForWebSocketHandshakeToComplete()
     {
         // The client's ConnectAsync completes as soon as it reads the handshake response, but the
@@ -541,24 +524,22 @@ public class ServerTests
 
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(1024, 1024);
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        string connectionId = await handshakeResponseSent.Task.WaitAsync(TestSignal.Timeout);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
+        string connectionId = await handshakeResponseSent.Task.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
 
         // DisconnectAsync reads the connection state before its first await, so the connection is
         // known to be Connecting when this call returns its task.
         Task disconnectTask = server.DisconnectAsync(connectionId);
         releaseHandshake.SetResult(true);
-        await disconnectTask.WaitAsync(TestSignal.Timeout);
+        await disconnectTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
 
-        WebSocketReceiveResult result = await socket.ReceiveAsync(buffer, CancellationToken.None).WaitAsync(TestSignal.Timeout);
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Close));
-            Assert.That(socket.State, Is.EqualTo(WebSocketState.CloseReceived));
-        });
+        WebSocketReceiveResult result = await socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken).WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketMessageType.Close, result.MessageType),
+            () => Assert.Equal(WebSocketState.CloseReceived, socket.State));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerDisconnectCompletesWhenConnectionEndsDuringWebSocketHandshake()
     {
         // A connection can end before its handshake completes. A disconnect waiting for that handshake
@@ -590,21 +571,18 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        string connectionId = await handshakeResponseSent.Task.WaitAsync(TestSignal.Timeout);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
+        string connectionId = await handshakeResponseSent.Task.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
 
         Task disconnectTask = server.DisconnectAsync(connectionId);
         releaseHandshake.SetResult(true);
-        await disconnectTask.WaitAsync(TestSignal.Timeout);
+        await disconnectTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
 
         await disconnectedEvent.WaitForSignalAsync();
-        Assert.Multiple(() =>
-        {
-            Assert.That(dataSentAfterHandshakeResponse, Is.EqualTo(0));
-        });
+        Assert.Equal(0, dataSentAfterHandshakeResponse);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerDisconnectDuringSynchronouslyProcessedWebSocketHandshakeSendsCloseFrame()
     {
         // When the handshake request is already buffered as the receive loop starts, the loop
@@ -630,7 +608,7 @@ public class ServerTests
         });
 
         using TcpClient client = new() { NoDelay = true };
-        await client.ConnectAsync(IPAddress.Loopback, server.Port);
+        await client.ConnectAsync(IPAddress.Loopback, server.Port, TestContext.Current.CancellationToken);
         NetworkStream stream = client.GetStream();
         byte[] upgradeRequest = Encoding.UTF8.GetBytes(
             "GET / HTTP/1.1\r\n" +
@@ -639,8 +617,8 @@ public class ServerTests
             "Connection: Upgrade\r\n" +
             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
             "Sec-WebSocket-Version: 13\r\n\r\n");
-        await stream.WriteAsync(upgradeRequest.AsMemory());
-        await stream.FlushAsync();
+        await stream.WriteAsync(upgradeRequest.AsMemory(), TestContext.Current.CancellationToken);
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
         requestWritten.Set();
 
         // Read the 101 response and the first byte of the frame that follows it.
@@ -667,19 +645,17 @@ public class ServerTests
             // Asserted below: no frame followed the handshake response.
         }
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(disconnectTask, Is.Not.Null);
-            Assert.That(headerEnd, Is.GreaterThan(0));
-            Assert.That(totalRead, Is.GreaterThan(headerEnd + 4));
-        });
+        Assert.Multiple(
+            () => Assert.NotNull(disconnectTask),
+            () => Assert.True(headerEnd > 0),
+            () => Assert.True(totalRead > headerEnd + 4));
 
         // 0x88 is FIN + Close.
-        Assert.That(responseBuffer[headerEnd + 4], Is.EqualTo(0x88));
-        await disconnectTask!.WaitAsync(TestSignal.Timeout);
+        Assert.Equal(0x88, responseBuffer[headerEnd + 4]);
+        await disconnectTask!.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanReceiveWebSocketDataFromClient()
     {
         await using Server server = new();
@@ -694,7 +670,7 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
 
         SemaphoreSlim syncEvent = new(0);
@@ -707,17 +683,15 @@ public class ServerTests
             syncEvent.Release();
         });
 
-        await socket.SendAsync(Encoding.UTF8.GetBytes("Received from client"), WebSocketMessageType.Text, true, CancellationToken.None);
+        await socket.SendAsync(Encoding.UTF8.GetBytes("Received from client"), WebSocketMessageType.Text, true, TestContext.Current.CancellationToken);
         await syncEvent.WaitForSignalAsync();
-        Assert.Multiple(() =>
-        {
-            Assert.That(receivedDataConnectionId, Is.EqualTo(connectionId));
-            Assert.That(receivedData, Is.Not.Null);
-            Assert.That(receivedData, Is.EqualTo("Received from client"));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(connectionId, receivedDataConnectionId),
+            () => Assert.NotNull(receivedData),
+            () => Assert.Equal("Received from client", receivedData));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanReceiveDataFromMultipleSimultaneousConnections()
     {
         await using Server server = new();
@@ -732,12 +706,12 @@ public class ServerTests
         });
 
         using ClientWebSocket socket1 = new();
-        await socket1.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket1.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
         string connectionId1 = connectionId;
 
         using ClientWebSocket socket2 = new();
-        await socket2.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket2.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
         string connectionId2 = connectionId;
 
@@ -749,15 +723,15 @@ public class ServerTests
             receivedDataEvent.Release();
         });
 
-        await socket1.SendAsync(Encoding.UTF8.GetBytes("Sent from client 1"), WebSocketMessageType.Text, true, CancellationToken.None);
+        await socket1.SendAsync(Encoding.UTF8.GetBytes("Sent from client 1"), WebSocketMessageType.Text, true, TestContext.Current.CancellationToken);
         await receivedDataEvent.WaitForSignalAsync();
 
-        await socket2.SendAsync(Encoding.UTF8.GetBytes("Sent from client 2"), WebSocketMessageType.Text, true, CancellationToken.None);
+        await socket2.SendAsync(Encoding.UTF8.GetBytes("Sent from client 2"), WebSocketMessageType.Text, true, TestContext.Current.CancellationToken);
         await receivedDataEvent.WaitForSignalAsync();
-        Assert.That(receivedData, Is.EquivalentTo(new List<string>() { $"{connectionId1}: Sent from client 1", $"{connectionId2}: Sent from client 2" }));
+        Assert.Equal(new List<string>() { $"{connectionId1}: Sent from client 1", $"{connectionId2}: Sent from client 2" }, receivedData);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanReceiveDataOnBufferBoundary()
     {
         await using Server server = new();
@@ -768,21 +742,18 @@ public class ServerTests
         string? receivedData = null;
         string data = new('a', dataLength);
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         server.OnDataReceived.AddObserver((e) =>
         {
             receivedData = e.Data;
             syncEvent.Release();
         });
-        await socket.SendAsync(Encoding.UTF8.GetBytes(data), WebSocketMessageType.Text, true, CancellationToken.None);
+        await socket.SendAsync(Encoding.UTF8.GetBytes(data), WebSocketMessageType.Text, true, TestContext.Current.CancellationToken);
         await syncEvent.WaitForSignalAsync();
-        Assert.Multiple(() =>
-        {
-            Assert.That(receivedData, Is.EqualTo(data));
-        });
+        Assert.Equal(data, receivedData);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanReceiveDataOnMediumLargeMessage()
     {
         await using Server server = new();
@@ -795,21 +766,18 @@ public class ServerTests
         string? receivedData = null;
         string data = new('a', dataLength);
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         server.OnDataReceived.AddObserver((e) =>
         {
             receivedData = e.Data;
             syncEvent.Release();
         });
-        await socket.SendAsync(Encoding.UTF8.GetBytes(data), WebSocketMessageType.Text, true, CancellationToken.None);
+        await socket.SendAsync(Encoding.UTF8.GetBytes(data), WebSocketMessageType.Text, true, TestContext.Current.CancellationToken);
         await syncEvent.WaitForSignalAsync();
-        Assert.Multiple(() =>
-        {
-            Assert.That(receivedData, Is.EqualTo(data));
-        });
+        Assert.Equal(data, receivedData);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanReceiveDataOnVeryLongMessage()
     {
         await using Server server = new();
@@ -820,21 +788,18 @@ public class ServerTests
         string? receivedData = null;
         string data = new('a', dataLength);
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         server.OnDataReceived.AddObserver((e) =>
         {
             receivedData = e.Data;
             syncEvent.Release();
         });
-        await socket.SendAsync(Encoding.UTF8.GetBytes(data), WebSocketMessageType.Text, true, CancellationToken.None);
+        await socket.SendAsync(Encoding.UTF8.GetBytes(data), WebSocketMessageType.Text, true, TestContext.Current.CancellationToken);
         await syncEvent.WaitForSignalAsync();
-        Assert.Multiple(() =>
-        {
-            Assert.That(receivedData, Is.EqualTo(data));
-        });
+        Assert.Equal(data, receivedData);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanSendWebSocketDataToClient()
     {
         await using Server server = new();
@@ -850,23 +815,21 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
-        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken));
 
         await server.SendWebSocketDataAsync(connectionId, "Sent to client");
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         string receivedData = Encoding.UTF8.GetString(buffer.Array!, 0, result.Count);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Text));
-            Assert.That(receivedData, Is.Not.Null);
-            Assert.That(receivedData, Is.EqualTo("Sent to client"));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketMessageType.Text, result.MessageType),
+            () => Assert.NotNull(receivedData),
+            () => Assert.Equal("Sent to client", receivedData));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanSendWebSocketNullDataToClient()
     {
         await using Server server = new();
@@ -882,23 +845,21 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
-        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken));
 
         await server.SendWebSocketDataAsync(connectionId, (string)null!);
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         string receivedData = Encoding.UTF8.GetString(buffer.Array!, 0, result.Count);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Text));
-            Assert.That(receivedData, Is.Not.Null);
-            Assert.That(receivedData, Is.EqualTo(""));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketMessageType.Text, result.MessageType),
+            () => Assert.NotNull(receivedData),
+            () => Assert.Equal("", receivedData));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanSendBinaryWebSocketDataToClient()
     {
         byte[] data = [0x00, 0x01, 0x02, 0xFF, 0xFE];
@@ -914,22 +875,20 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
-        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken));
 
         await server.SendWebSocketDataAsync(connectionId, data);
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         byte[] receivedData = buffer.Array!.AsSpan(0, result.Count).ToArray();
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Binary));
-            Assert.That(receivedData, Is.EqualTo(data));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketMessageType.Binary, result.MessageType),
+            () => Assert.Equal(data, receivedData));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanSendNullBinaryWebSocketDataToClient()
     {
         byte[] data = [0x00, 0x01, 0x02, 0xFF, 0xFE];
@@ -945,22 +904,20 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
-        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken));
 
         await server.SendWebSocketDataAsync(connectionId, (byte[])null!);
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         byte[] receivedData = buffer.Array!.AsSpan(0, result.Count).ToArray();
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Binary));
-            Assert.That(receivedData, Is.EqualTo(Array.Empty<byte>()));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketMessageType.Binary, result.MessageType),
+            () => Assert.Equal(Array.Empty<byte>(), receivedData));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanSendBinaryDataToMultipleSimultaneousConnections()
     {
         byte[] data1 = [0x01, 0x02, 0x03];
@@ -978,36 +935,34 @@ public class ServerTests
 
         ArraySegment<byte> buffer1 = WebSocket.CreateClientBuffer(1024, 1024);
         using ClientWebSocket socket1 = new();
-        await socket1.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket1.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
         string connectionId1 = connectionId;
-        Task<WebSocketReceiveResult> receiveTask1 = Task.Run(() => socket1.ReceiveAsync(buffer1, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask1 = Task.Run(() => socket1.ReceiveAsync(buffer1, TestContext.Current.CancellationToken));
 
 
         ArraySegment<byte> buffer2 = WebSocket.CreateClientBuffer(1024, 1024);
         using ClientWebSocket socket2 = new();
-        await socket2.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket2.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
         string connectionId2 = connectionId;
-        Task<WebSocketReceiveResult> receiveTask2 = Task.Run(() => socket2.ReceiveAsync(buffer2, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask2 = Task.Run(() => socket2.ReceiveAsync(buffer2, TestContext.Current.CancellationToken));
 
         await server.SendWebSocketDataAsync(connectionId1, data1);
         await server.SendWebSocketDataAsync(connectionId2, data2);
-        WebSocketReceiveResult result1 = await receiveTask1.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result1 = await receiveTask1.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         byte[] receivedData1 = buffer1.Array!.AsSpan(0, result1.Count).ToArray();
-        WebSocketReceiveResult result2 = await receiveTask2.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result2 = await receiveTask2.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         byte[] receivedData2 = buffer2.Array!.AsSpan(0, result2.Count).ToArray();
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(result1.MessageType, Is.EqualTo(WebSocketMessageType.Binary));
-            Assert.That(receivedData1, Is.EqualTo(data1));
-            Assert.That(result2.MessageType, Is.EqualTo(WebSocketMessageType.Binary));
-            Assert.That(receivedData2, Is.EqualTo(data2));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketMessageType.Binary, result1.MessageType),
+            () => Assert.Equal(data1, receivedData1),
+            () => Assert.Equal(WebSocketMessageType.Binary, result2.MessageType),
+            () => Assert.Equal(data2, receivedData2));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanSendBinaryDataOnBufferBoundary()
     {
         await using Server server = new();
@@ -1030,22 +985,20 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
-        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken));
 
         await server.SendWebSocketDataAsync(connectionId, data);
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         byte[] receivedData = buffer.Array!.AsSpan(0, result.Count).ToArray();
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Binary));
-            Assert.That(receivedData, Is.EqualTo(data));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketMessageType.Binary, result.MessageType),
+            () => Assert.Equal(data, receivedData));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanSendBinaryDataOnMediumLargeMessage()
     {
         await using Server server = new();
@@ -1068,22 +1021,20 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
-        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken));
 
         await server.SendWebSocketDataAsync(connectionId, data);
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         byte[] receivedData = buffer.Array!.AsSpan(0, result.Count).ToArray();
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Binary));
-            Assert.That(receivedData, Is.EqualTo(data));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketMessageType.Binary, result.MessageType),
+            () => Assert.Equal(data, receivedData));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanSendBinaryDataOnVeryLongMessage()
     {
         await using Server server = new();
@@ -1106,22 +1057,20 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
-        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken));
 
         await server.SendWebSocketDataAsync(connectionId, data);
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         byte[] receivedData = buffer.Array!.AsSpan(0, result.Count).ToArray();
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Binary));
-            Assert.That(receivedData, Is.EqualTo(data));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketMessageType.Binary, result.MessageType),
+            () => Assert.Equal(data, receivedData));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanSendDataToMultipleSimultaneousConnections()
     {
         await using Server server = new();
@@ -1137,38 +1086,36 @@ public class ServerTests
 
         ArraySegment<byte> buffer1 = WebSocket.CreateClientBuffer(1024, 1024);
         using ClientWebSocket socket1 = new();
-        await socket1.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket1.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
         string connectionId1 = connectionId;
-        Task<WebSocketReceiveResult> receiveTask1 = Task.Run(() => socket1.ReceiveAsync(buffer1, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask1 = Task.Run(() => socket1.ReceiveAsync(buffer1, TestContext.Current.CancellationToken));
 
 
         ArraySegment<byte> buffer2 = WebSocket.CreateClientBuffer(1024, 1024);
         using ClientWebSocket socket2 = new();
-        await socket2.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket2.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
         string connectionId2 = connectionId;
-        Task<WebSocketReceiveResult> receiveTask2 = Task.Run(() => socket2.ReceiveAsync(buffer2, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask2 = Task.Run(() => socket2.ReceiveAsync(buffer2, TestContext.Current.CancellationToken));
 
         await server.SendWebSocketDataAsync(connectionId1, "Sent to client 1");
         await server.SendWebSocketDataAsync(connectionId2, "Sent to client 2");
-        WebSocketReceiveResult result1 = await receiveTask1.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result1 = await receiveTask1.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         string receivedData1 = Encoding.UTF8.GetString(buffer1.Array!, 0, result1.Count);
-        WebSocketReceiveResult result2 = await receiveTask2.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result2 = await receiveTask2.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         string receivedData2 = Encoding.UTF8.GetString(buffer2.Array!, 0, result2.Count);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(result1.MessageType, Is.EqualTo(WebSocketMessageType.Text));
-            Assert.That(receivedData1, Is.Not.Null);
-            Assert.That(receivedData1, Is.EqualTo("Sent to client 1"));
-            Assert.That(result2.MessageType, Is.EqualTo(WebSocketMessageType.Text));
-            Assert.That(receivedData2, Is.Not.Null);
-            Assert.That(receivedData2, Is.EqualTo("Sent to client 2"));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketMessageType.Text, result1.MessageType),
+            () => Assert.NotNull(receivedData1),
+            () => Assert.Equal("Sent to client 1", receivedData1),
+            () => Assert.Equal(WebSocketMessageType.Text, result2.MessageType),
+            () => Assert.NotNull(receivedData2),
+            () => Assert.Equal("Sent to client 2", receivedData2));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanSendDataOnBufferBoundary()
     {
         await using Server server = new();
@@ -1185,24 +1132,22 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
-        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken));
 
         string data = new('a', dataLength);
         await server.SendWebSocketDataAsync(connectionId, data);
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         string receivedData = Encoding.UTF8.GetString(buffer.Array!, 0, result.Count);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Text));
-            Assert.That(receivedData, Is.Not.Null);
-            Assert.That(receivedData, Is.EqualTo(data));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketMessageType.Text, result.MessageType),
+            () => Assert.NotNull(receivedData),
+            () => Assert.Equal(data, receivedData));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanSendDataOnMediumLargeMessage()
     {
         await using Server server = new();
@@ -1221,24 +1166,22 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
-        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken));
 
         string data = new('a', dataLength);
         await server.SendWebSocketDataAsync(connectionId, data);
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         string receivedData = Encoding.UTF8.GetString(buffer.Array!, 0, result.Count);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Text));
-            Assert.That(receivedData, Is.Not.Null);
-            Assert.That(receivedData, Is.EqualTo(data));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketMessageType.Text, result.MessageType),
+            () => Assert.NotNull(receivedData),
+            () => Assert.Equal(data, receivedData));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerCanSendDataOnVeryLongMessage()
     {
         await using Server server = new();
@@ -1257,51 +1200,49 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
-        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken));
 
         string data = new('a', dataLength);
         await server.SendWebSocketDataAsync(connectionId, data);
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         string receivedData = Encoding.UTF8.GetString(buffer.Array!, 0, result.Count);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Text));
-            Assert.That(receivedData, Is.Not.Null);
-            Assert.That(receivedData, Is.EqualTo(data));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(WebSocketMessageType.Text, result.MessageType),
+            () => Assert.NotNull(receivedData),
+            () => Assert.Equal(data, receivedData));
     }
 
-    [Test]
+    [Fact]
     public async Task TestSendingWebSocketDataForNullConnectionIdThrows()
     {
         await using Server server = new();
         await server.StartAsync();
 
-        Assert.That(async () => await server.SendWebSocketDataAsync(null!, "Sent to client"), Throws.InstanceOf<ArgumentNullException>());
+        await Assert.ThrowsAnyAsync<ArgumentNullException>(async () => await server.SendWebSocketDataAsync(null!, "Sent to client"));
     }
 
-    [Test]
+    [Fact]
     public async Task TestSendingWebSocketDataForEmptyConnectionIdThrows()
     {
         await using Server server = new();
         await server.StartAsync();
 
-        Assert.That(async () => await server.SendWebSocketDataAsync(string.Empty, "Sent to client"), Throws.InstanceOf<ArgumentException>());
+        await Assert.ThrowsAnyAsync<ArgumentException>(async () => await server.SendWebSocketDataAsync(string.Empty, "Sent to client"));
     }
 
-    [Test]
+    [Fact]
     public async Task TestSendingWebSocketDataForWhitespaceConnectionIdThrows()
     {
         await using Server server = new();
         await server.StartAsync();
 
-        Assert.That(async () => await server.SendWebSocketDataAsync("   ", "Sent to client"), Throws.InstanceOf<ArgumentException>());
+        await Assert.ThrowsAnyAsync<ArgumentException>(async () => await server.SendWebSocketDataAsync("   ", "Sent to client"));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerLogsIncomingAndOutgoingDataForHttpTraffic()
     {
         await using Server server = new();
@@ -1323,13 +1264,13 @@ public class ServerTests
         });
         server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
         using HttpClient client = new();
-        HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/");
+        HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/", TestContext.Current.CancellationToken);
         await syncEvent.WaitForSignalAsync();
-        string responseContent = await responseMessage.Content.ReadAsStringAsync();
-        Assert.That(server.Log, Is.EquivalentTo(expectedLog));
+        string responseContent = await responseMessage.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(expectedLog, server.Log);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerRespondsToMethodsOtherThanGet()
     {
         await using Server server = new();
@@ -1351,14 +1292,14 @@ public class ServerTests
         });
         server.RegisterHandler("/", HttpRequestMethod.Post, new WebResourceRequestHandler("hello world"));
         using HttpClient client = new();
-        HttpResponseMessage responseMessage = await client.PostAsync($"http://localhost:{server.Port}/", null);
+        HttpResponseMessage responseMessage = await client.PostAsync($"http://localhost:{server.Port}/", null, TestContext.Current.CancellationToken);
         await syncEvent.WaitForSignalAsync();
-        string responseContent = await responseMessage.Content.ReadAsStringAsync();
-        Assert.That(responseContent, Is.EqualTo("hello world"));
-        Assert.That(server.Log, Is.EquivalentTo(expectedLog));
+        string responseContent = await responseMessage.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("hello world", responseContent);
+        Assert.Equal(expectedLog, server.Log);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerLogsIncomingAndOutgoingDataForWebSocketTraffic()
     {
         await using Server server = new();
@@ -1391,7 +1332,7 @@ public class ServerTests
         });
 
         using ClientWebSocket socket = new();
-        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
 
         // Consume the signal for the handshake request, so that the next one is for the
@@ -1399,96 +1340,94 @@ public class ServerTests
         await dataReceivedEvent.WaitForSignalAsync();
 
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(1024, 1024);
-        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
+        Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken));
 
-        await socket.SendAsync(Encoding.UTF8.GetBytes("Received from client"), WebSocketMessageType.Text, true, CancellationToken.None);
+        await socket.SendAsync(Encoding.UTF8.GetBytes("Received from client"), WebSocketMessageType.Text, true, TestContext.Current.CancellationToken);
         await dataReceivedEvent.WaitForSignalAsync();
         await server.SendWebSocketDataAsync(connectionId, "Sent to client");
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         string sentData = Encoding.UTF8.GetString(buffer.Array!, 0, result.Count);
-        Assert.That(receivedData, Is.EqualTo("Received from client"));
-        Assert.That(sentData, Is.EqualTo("Sent to client"));
-        Assert.That(server.Log, Is.EquivalentTo(expectedLog));
+        Assert.Equal("Received from client", receivedData);
+        Assert.Equal("Sent to client", sentData);
+        Assert.Equal(expectedLog, server.Log);
     }
 
-    [Test]
+    [Fact]
     public async Task TestSettingIgnoreCloseRequestForInvalidConnectionIdThrows()
     {
         await using Server server = new();
         await server.StartAsync();
 
-        Assert.That(() => server.IgnoreCloseConnectionRequest("invalidConnectionId", true), Throws.InstanceOf<PinchHitterException>());
+        Assert.ThrowsAny<PinchHitterException>(() => server.IgnoreCloseConnectionRequest("invalidConnectionId", true));
     }
 
-    [Test]
+    [Fact]
     public async Task TestSettingIgnoreCloseRequestForNullConnectionIdThrows()
     {
         await using Server server = new();
         await server.StartAsync();
 
-        Assert.That(() => server.IgnoreCloseConnectionRequest(null!, true), Throws.InstanceOf<ArgumentNullException>());
+        Assert.ThrowsAny<ArgumentNullException>(() => server.IgnoreCloseConnectionRequest(null!, true));
     }
 
-    [Test]
+    [Fact]
     public async Task TestSettingIgnoreCloseRequestForEmptyConnectionIdThrows()
     {
         await using Server server = new();
         await server.StartAsync();
 
-        Assert.That(() => server.IgnoreCloseConnectionRequest(string.Empty, true), Throws.InstanceOf<ArgumentException>());
+        Assert.ThrowsAny<ArgumentException>(() => server.IgnoreCloseConnectionRequest(string.Empty, true));
     }
 
-    [Test]
+    [Fact]
     public async Task TestSettingIgnoreCloseRequestForWhitespaceConnectionIdThrows()
     {
         await using Server server = new();
         await server.StartAsync();
 
-        Assert.That(() => server.IgnoreCloseConnectionRequest("   ", true), Throws.InstanceOf<ArgumentException>());
+        Assert.ThrowsAny<ArgumentException>(() => server.IgnoreCloseConnectionRequest("   ", true));
     }
 
-    [Test]
+    [Fact]
     public async Task TestDisconnectingForInvalidConnectionIdThrows()
     {
         await using Server server = new();
         await server.StartAsync();
 
-        Assert.That(async () => await server.DisconnectAsync("invalidConnectionId"), Throws.InstanceOf<PinchHitterException>());
+        await Assert.ThrowsAnyAsync<PinchHitterException>(async () => await server.DisconnectAsync("invalidConnectionId"));
     }
 
-    [Test]
+    [Fact]
     public async Task TestSendingDataForInvalidConnectionIdThrows()
     {
         await using Server server = new();
         await server.StartAsync();
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(async () => await server.SendWebSocketDataAsync("invalidConnectionId", "Sent to client"), Throws.InstanceOf<PinchHitterException>());
-            Assert.That(async () => await server.SendWebSocketDataAsync("invalidConnectionId", new byte[] { 0x01, 0x02, 0x03 }), Throws.InstanceOf<PinchHitterException>());
-        });
+        await Assert.MultipleAsync(
+            async () => await Assert.ThrowsAnyAsync<PinchHitterException>(async () => await server.SendWebSocketDataAsync("invalidConnectionId", "Sent to client")),
+            async () => await Assert.ThrowsAnyAsync<PinchHitterException>(async () => await server.SendWebSocketDataAsync("invalidConnectionId", new byte[] { 0x01, 0x02, 0x03 })));
     }
 
-    [Test]
+    [Fact]
     public async Task TestCannotSetReceiveBufferSizeOnStartedServer()
     {
         await using Server server = new();
         await server.StartAsync();
 
-        Assert.That(() => server.BufferSize = 2048, Throws.InstanceOf<InvalidOperationException>());
+        Assert.ThrowsAny<InvalidOperationException>(() => server.BufferSize = 2048);
     }
 
-    [Test]
+    [Fact]
     public async Task TestCanSetReceiveBufferSize()
     {
         await using Server localServer = new()
         {
             BufferSize = 8192
         };
-        Assert.That(localServer.BufferSize, Is.EqualTo(8192));
+        Assert.Equal(8192, localServer.BufferSize);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerStartsOnSpecificPort()
     {
         // Find an available port by briefly binding to port 0, then release it before creating the
@@ -1515,12 +1454,12 @@ public class ServerTests
                 continue;
             }
 
-            Assert.That(server.Port, Is.EqualTo(specificPort));
+            Assert.Equal(specificPort, server.Port);
             break;
         }
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerHandlesUnexpectedClientDisconnect()
     {
         await using Server server = new();
@@ -1539,7 +1478,7 @@ public class ServerTests
         });
 
         using Socket socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        await socket.ConnectAsync(IPAddress.Loopback, server.Port);
+        await socket.ConnectAsync(IPAddress.Loopback, server.Port, TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
 
         // LingerOption(true, 0) causes Close() to send a TCP RST instead of the normal
@@ -1551,7 +1490,7 @@ public class ServerTests
         await disconnectionEvent.WaitForSignalAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerHandlesHttpRequestWithBodyArrivingInMultipleReads()
     {
         await using ReadTrackingTestServer server = new();
@@ -1565,27 +1504,27 @@ public class ServerTests
         });
 
         using TcpClient client = new() { NoDelay = true };
-        await client.ConnectAsync(IPAddress.Loopback, server.Port);
+        await client.ConnectAsync(IPAddress.Loopback, server.Port, TestContext.Current.CancellationToken);
         NetworkStream stream = client.GetStream();
 
         // Send headers only. Content-Length declares a 5-byte body that is not yet sent.
         // Once the server reads again, it has found the message to be incomplete.
         byte[] headers = Encoding.UTF8.GetBytes("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\n");
-        await stream.WriteAsync(headers.AsMemory());
-        await stream.FlushAsync();
+        await stream.WriteAsync(headers.AsMemory(), TestContext.Current.CancellationToken);
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
         await server.WaitForReadAfterAsync(headers.Length);
-        Assert.That(receivedData.Task.IsCompleted, Is.False);
+        Assert.False(receivedData.Task.IsCompleted);
 
         // Send the body. TryGetCompleteMessageLength now returns true and the message is processed.
         byte[] body = Encoding.UTF8.GetBytes("hello");
-        await stream.WriteAsync(body.AsMemory());
-        await stream.FlushAsync();
+        await stream.WriteAsync(body.AsMemory(), TestContext.Current.CancellationToken);
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
 
-        string data = await receivedData.Task.WaitAsync(TestSignal.Timeout);
-        Assert.That(data, Does.EndWith("hello"));
+        string data = await receivedData.Task.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        Assert.EndsWith("hello", data);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerHandlesWebSocketFrameArrivingInMultipleReads()
     {
         await using ReadTrackingTestServer server = new();
@@ -1602,7 +1541,7 @@ public class ServerTests
         });
 
         using TcpClient client = new() { NoDelay = true };
-        await client.ConnectAsync(IPAddress.Loopback, server.Port);
+        await client.ConnectAsync(IPAddress.Loopback, server.Port, TestContext.Current.CancellationToken);
         NetworkStream stream = client.GetStream();
 
         // Complete the WebSocket upgrade handshake manually.
@@ -1613,8 +1552,8 @@ public class ServerTests
             "Connection: Upgrade\r\n" +
             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
             "Sec-WebSocket-Version: 13\r\n\r\n");
-        await stream.WriteAsync(upgradeRequest.AsMemory());
-        await stream.FlushAsync();
+        await stream.WriteAsync(upgradeRequest.AsMemory(), TestContext.Current.CancellationToken);
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
 
         // Read until the complete 101 response has arrived (HTTP headers end with \r\n\r\n).
         // A loop is required because a single ReadAsync may not return the full response.
@@ -1622,7 +1561,7 @@ public class ServerTests
         int totalRead = 0;
         do
         {
-            totalRead += await stream.ReadAsync(responseBuffer.AsMemory(totalRead));
+            totalRead += await stream.ReadAsync(responseBuffer.AsMemory(totalRead), TestContext.Current.CancellationToken);
         }
         while (!Encoding.UTF8.GetString(responseBuffer, 0, totalRead).Contains("\r\n\r\n", StringComparison.Ordinal));
 
@@ -1641,20 +1580,20 @@ public class ServerTests
 
         // Send only the first 2 bytes of the frame. Once the server reads again, it has found
         // the frame to be incomplete.
-        await stream.WriteAsync(frame.AsMemory(0, 2));
-        await stream.FlushAsync();
+        await stream.WriteAsync(frame.AsMemory(0, 2), TestContext.Current.CancellationToken);
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
         await server.WaitForReadAfterAsync(upgradeRequest.Length + 2);
-        Assert.That(receivedData.Task.IsCompleted, Is.False);
+        Assert.False(receivedData.Task.IsCompleted);
 
         // Send the rest of the frame. TryGetCompleteMessageLength now returns true.
-        await stream.WriteAsync(frame.AsMemory(2, frame.Length - 2));
-        await stream.FlushAsync();
+        await stream.WriteAsync(frame.AsMemory(2, frame.Length - 2), TestContext.Current.CancellationToken);
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
 
-        string data = await receivedData.Task.WaitAsync(TestSignal.Timeout);
-        Assert.That(data, Is.EqualTo("hello"));
+        string data = await receivedData.Task.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        Assert.Equal("hello", data);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerWithCertificateCanProcessHttpsRequests()
     {
         X509Certificate2 certificate = CreateTestCertificate();
@@ -1668,16 +1607,14 @@ public class ServerTests
             ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
         };
         using HttpClient client = new(handler);
-        HttpResponseMessage response = await client.GetAsync($"https://localhost:{server.Port}/");
-        string content = await response.Content.ReadAsStringAsync();
-        Assert.Multiple(() =>
-        {
-            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
-            Assert.That(content, Contains.Substring("hello world"));
-        });
+        HttpResponseMessage response = await client.GetAsync($"https://localhost:{server.Port}/", TestContext.Current.CancellationToken);
+        string content = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Multiple(
+            () => Assert.Equal(HttpStatusCode.OK, response.StatusCode),
+            () => Assert.Contains("hello world", content));
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerWithCertificateCanHandleWebSocketOverSsl()
     {
         X509Certificate2 certificate = CreateTestCertificate();
@@ -1695,7 +1632,7 @@ public class ServerTests
 
         using ClientWebSocket socket = new();
         socket.Options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
-        await socket.ConnectAsync(new Uri($"wss://localhost:{server.Port}"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"wss://localhost:{server.Port}"), TestContext.Current.CancellationToken);
         await connectionEvent.WaitForSignalAsync();
 
         SemaphoreSlim dataReceivedEvent = new(0);
@@ -1706,15 +1643,12 @@ public class ServerTests
             dataReceivedEvent.Release();
         });
 
-        await socket.SendAsync(Encoding.UTF8.GetBytes("hello over SSL"), WebSocketMessageType.Text, true, CancellationToken.None);
+        await socket.SendAsync(Encoding.UTF8.GetBytes("hello over SSL"), WebSocketMessageType.Text, true, TestContext.Current.CancellationToken);
         await dataReceivedEvent.WaitForSignalAsync();
-        Assert.Multiple(() =>
-        {
-            Assert.That(receivedData, Is.EqualTo("hello over SSL"));
-        });
+        Assert.Equal("hello over SSL", receivedData);
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerHandlesSslHandshakeException()
     {
         // Connects a plain TCP client (no TLS) to an SSL-enabled server, which causes
@@ -1727,10 +1661,10 @@ public class ServerTests
         await server.StartAsync();
 
         using TcpClient tcpClient = new();
-        await tcpClient.ConnectAsync(IPAddress.Loopback, server.Port);
+        await tcpClient.ConnectAsync(IPAddress.Loopback, server.Port, TestContext.Current.CancellationToken);
         NetworkStream stream = tcpClient.GetStream();
         byte[] data = Encoding.UTF8.GetBytes("GET / HTTP/1.1\r\n\r\n");
-        await stream.WriteAsync(data.AsMemory());
+        await stream.WriteAsync(data.AsMemory(), TestContext.Current.CancellationToken);
 
         // After SSL fails the server disposes the stream, closing the connection.
         // Waiting for ReadAsync to return is a deterministic signal that the catch
@@ -1739,18 +1673,18 @@ public class ServerTests
         int bytesRead = 0;
         try
         {
-            bytesRead = await stream.ReadAsync(buffer.AsMemory(0, 1)).AsTask().WaitAsync(TestSignal.Timeout);
+            bytesRead = await stream.ReadAsync(buffer.AsMemory(0, 1), TestContext.Current.CancellationToken).AsTask().WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         }
         catch (IOException)
         {
             // Closing the connection with unread data sends a TCP RST, which is an acceptable close signal.
         }
 
-        Assert.That(bytesRead, Is.Zero);
-        Assert.That(async () => await server.StopAsync(), Throws.Nothing);
+        Assert.Equal(0, bytesRead);
+        await server.StopAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerHandlesAuthenticationExceptionDuringSslHandshake()
     {
         // Uses a subclass that throws AuthenticationException directly from
@@ -1762,14 +1696,14 @@ public class ServerTests
         await server.StartAsync();
 
         using TcpClient tcpClient = new();
-        await tcpClient.ConnectAsync(IPAddress.Loopback, server.Port);
+        await tcpClient.ConnectAsync(IPAddress.Loopback, server.Port, TestContext.Current.CancellationToken);
 
         // The server accepts again only once it has handled the failure.
-        await server.HandshakeFailureHandled.WaitAsync(TestSignal.Timeout);
-        Assert.That(async () => await server.StopAsync(), Throws.Nothing);
+        await server.HandshakeFailureHandled.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        await server.StopAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerHandlesIoExceptionDuringSslHandshake()
     {
         // Uses a subclass that throws IOException directly from UpgradeSslStreamAsync,
@@ -1780,14 +1714,14 @@ public class ServerTests
         await server.StartAsync();
 
         using TcpClient tcpClient = new();
-        await tcpClient.ConnectAsync(IPAddress.Loopback, server.Port);
+        await tcpClient.ConnectAsync(IPAddress.Loopback, server.Port, TestContext.Current.CancellationToken);
 
         // The server accepts again only once it has handled the failure.
-        await server.HandshakeFailureHandled.WaitAsync(TestSignal.Timeout);
-        Assert.That(async () => await server.StopAsync(), Throws.Nothing);
+        await server.HandshakeFailureHandled.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        await server.StopAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerRaisesDisconnectedEventWhenDisconnectedWhileCompletingResponse()
     {
         // Holding the notification that the response was sent keeps the receive loop from starting its
@@ -1811,17 +1745,17 @@ public class ServerTests
         });
 
         using HttpClient client = new();
-        using HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/");
-        string connectionId = await responseSent.Task.WaitAsync(TestSignal.Timeout);
+        using HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/", TestContext.Current.CancellationToken);
+        string connectionId = await responseSent.Task.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
 
         // DisconnectAsync closes the stream before its first await.
         Task disconnectTask = server.DisconnectAsync(connectionId);
         releaseResponse.SetResult(true);
-        await disconnectTask.WaitAsync(TestSignal.Timeout);
+        await disconnectTask.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         await disconnectedEvent.WaitForSignalAsync();
     }
 
-    [Test]
+    [Fact]
     public async Task TestServerLogsClientConnectionBeforeProcessingData()
     {
         // Blocking the client-connected notification until the request is written makes the receive loop
@@ -1845,16 +1779,16 @@ public class ServerTests
         });
 
         using TcpClient client = new() { NoDelay = true };
-        await client.ConnectAsync(IPAddress.Loopback, server.Port);
+        await client.ConnectAsync(IPAddress.Loopback, server.Port, TestContext.Current.CancellationToken);
         byte[] request = Encoding.UTF8.GetBytes("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
-        await client.GetStream().WriteAsync(request.AsMemory());
+        await client.GetStream().WriteAsync(request.AsMemory(), TestContext.Current.CancellationToken);
         requestWritten.Set();
         await dataSentEvent.WaitForSignalAsync();
 
-        Assert.That(logWhenDataSent, Has.Count.EqualTo(3));
-        Assert.That(logWhenDataSent[0], Is.EqualTo("Client connected"));
-        Assert.That(logWhenDataSent[1], Does.StartWith("RECV"));
-        Assert.That(logWhenDataSent[2], Does.StartWith("SEND"));
+        Assert.Equal(3, logWhenDataSent.Count);
+        Assert.Equal("Client connected", logWhenDataSent[0]);
+        Assert.StartsWith("RECV", logWhenDataSent[1]);
+        Assert.StartsWith("SEND", logWhenDataSent[2]);
     }
 
     private static X509Certificate2 CreateTestCertificate()
@@ -1915,8 +1849,8 @@ public class ServerTests
         /// </summary>
         public async Task WaitForReadAfterAsync(int byteCount)
         {
-            ReadTrackingStream stream = await this.streamCreated.Task.WaitAsync(TestSignal.Timeout);
-            await stream.WaitForReadAfterAsync(byteCount).WaitAsync(TestSignal.Timeout);
+            ReadTrackingStream stream = await this.streamCreated.Task.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+            await stream.WaitForReadAfterAsync(byteCount).WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         }
 
         protected override Task<Stream> UpgradeSslStreamAsync(Stream innerStream, X509Certificate2 certificate)
