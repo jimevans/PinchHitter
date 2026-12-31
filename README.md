@@ -171,6 +171,39 @@ custom SSL stream setup is required. If the SSL handshake fails (for example, be
 client connects to an HTTPS server), the server logs the failure and closes the connection without
 terminating.
 
+## HTTP/2 Support
+The PinchHitter server accepts only HTTP/1.1 connections by default. To also accept HTTP/2 connections, set the
+`Protocols` property before starting the server. Request handlers work in the same way for both protocols.
+
+```csharp
+using System.Net;
+using PinchHitter;
+
+await using Server server = new();
+server.Protocols = HttpProtocols.Http1AndHttp2;
+await server.StartAsync();
+
+server.RegisterHandler("/index.html", new WebResourceRequestHandler(WebContent.AsHtmlDocument(
+    "<h1>Hello over HTTP/2</h1>")));
+
+using HttpClient client = new()
+{
+    DefaultRequestVersion = HttpVersion.Version20,
+    DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+};
+string content = await client.GetStringAsync($"http://localhost:{server.Port}/index.html");
+
+await server.StopAsync();
+```
+
+There are some differences to be aware of when using HTTP/2:
+* The server does not support negotiating the use of HTTP/2 over SSL/TLS. Browsers require this, so they will
+continue to use HTTP/1.1.
+* WebSocket connections use HTTP/1.1, so they are not available if `Protocols` is set to `HttpProtocols.Http2`.
+* HTTP/2 is a binary protocol, so the `OnDataReceived` and `OnDataSent` events do not provide the data that was
+actually transferred. They are raised once for each request and response, with an equivalent in the style of HTTP/1.1.
+* The requests on a single connection are processed concurrently, so event observers can be called concurrently.
+
 ## Development
 The library is built to support .NETStandard 2.0. This should allow the widest usage of the library across
 the largest number of framework versions, including .NET Framework, .NET Core, and .NET 5 and higher.

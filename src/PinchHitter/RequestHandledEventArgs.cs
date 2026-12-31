@@ -27,10 +27,21 @@ public class RequestHandledEventArgs : EventArgs
     /// <param name="connectionId">The ID of the connection from which the request was received.</param>
     /// <param name="response">The HTTP response for the request being handled.</param>
     public RequestHandledEventArgs(string connectionId, HttpResponse response)
+        : this(connectionId, response, response.HttpVersion)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="RequestHandledEventArgs"/> class.
+    /// </summary>
+    /// <param name="connectionId">The ID of the connection from which the request was received.</param>
+    /// <param name="response">The HTTP response for the request being handled.</param>
+    /// <param name="httpVersion">The HTTP version with which the response will be sent.</param>
+    internal RequestHandledEventArgs(string connectionId, HttpResponse response, string httpVersion)
     {
         this.connectionId = connectionId;
         this.requestId = response.RequestId;
-        this.httpVersion = response.HttpVersion;
+        this.httpVersion = httpVersion;
         this.statusCode = response.StatusCode;
         this.reasonPhrase = response.ReasonPhrase;
         this.body = response.TextBodyContent;

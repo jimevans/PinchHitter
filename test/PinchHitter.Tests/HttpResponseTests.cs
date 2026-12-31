@@ -45,4 +45,15 @@ public class HttpResponseTests
         };
         Assert.ThrowsAny<ArgumentNullException>(() => response.SetBodyContent(null!));
     }
+
+    [Fact]
+    public void TestRequestHandledEventArgsUseVersionOfResponse()
+    {
+        HttpResponse response = new("requestId")
+        {
+            HttpVersion = "HTTP/1.0",
+        };
+        RequestHandledEventArgs eventArgs = new("connectionId", response);
+        Assert.Equal("HTTP/1.0", eventArgs.HttpVersion);
+    }
 }

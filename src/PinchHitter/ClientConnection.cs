@@ -8,6 +8,7 @@ namespace PinchHitter;
 using System.Net.WebSockets;
 using System.Text;
 using System.Threading.Tasks;
+using PinchHitter.Internal;
 
 /// <summary>
 /// Handles a client connection to the PinchHitter server.
@@ -20,6 +21,7 @@ internal class ClientConnection
     private readonly string connectionId = Guid.NewGuid().ToString();
     private readonly int bufferSize;
     private readonly HttpRequestProcessor httpProcessor;
+    private readonly HttpProtocols protocols;
     private readonly ServerObservableEventSource<ClientConnectionEventArgs> onStartingEvent = new();
     private readonly ServerObservableEventSource<ClientConnectionEventArgs> onStoppedEvent = new();
     private readonly ServerObservableEventSource<ClientConnectionDataReceivedEventArgs> onDataReceivedEvent = new();
@@ -36,6 +38,7 @@ internal class ClientConnection
     private WebSocketState state = WebSocketState.None;
     private Task receiveDataTask = Task.CompletedTask;
     private int ignoreCloseRequestFlag = 0;
+    private Http2Session? http2Session;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ClientConnection"/> class.
@@ -43,12 +46,14 @@ internal class ClientConnection
     /// <param name="clientStream">The Stream used to communicate with the client.</param>
     /// <param name="httpProcessor">An HttpRequestProcessor used to process HTTP requests.</param>
     /// <param name="bufferSize">The size of the buffer used for socket communication.</param>
-    internal ClientConnection(Stream clientStream, HttpRequestProcessor httpProcessor, int bufferSize = 1024)
+    /// <param name="protocols">The versions of the HTTP protocol that the client can use.</param>
+    internal ClientConnection(Stream clientStream, HttpRequestProcessor httpProcessor, int bufferSize, HttpProtocols protocols)
     {
         this.clientStream = clientStream;
         this.cancellationTokenSource.Token.Register(this.clientStream.Close);
         this.bufferSize = bufferSize;
         this.httpProcessor = httpProcessor;
+        this.protocols = protocols;
     }
 
     /// <summary>
@@ -170,13 +175,18 @@ internal class ClientConnection
     /// </summary>
     /// <param name="data">A byte array representing the data to be sent. Must not be <see langword="null"/>.</param>
     /// <returns>The task object representing the asynchronous operation.</returns>
-    /// <exception cref="PinchHitterException">Thrown when there is no client socket connected.</exception>
+    /// <exception cref="PinchHitterException">Thrown when the client connection uses HTTP/2.</exception>
     /// <remarks>
     /// This method does not include a check for data being null; it is the responsibility of the caller
     /// to ensure that data is not null before calling this method.
     /// </remarks>
     public async Task SendDataAsync(byte[] data)
     {
+        if (this.http2Session is not null)
+        {
+            throw new PinchHitterException($"Cannot send data directly to connection ID {this.connectionId}, because it uses HTTP/2");
+        }
+
         await this.clientStream.WriteAsync(data, 0, data.Length).ConfigureAwait(false);
         await this.clientStream.FlushAsync().ConfigureAwait(false);
         await this.NotifyDataSentAsync(data).ConfigureAwait(false);
@@ -192,6 +202,12 @@ internal class ClientConnection
         await this.onDataReceivedEvent.NotifyObserversAsync(new ClientConnectionDataReceivedEventArgs(this.connectionId, byteCount, text)).ConfigureAwait(false);
     }
 
+    private async Task NotifyHttp2RequestReceivedAsync(byte[] request)
+    {
+        await this.LogMessageAsync($"RECV {request.Length} bytes").ConfigureAwait(false);
+        await this.NotifyDataReceivedAsync(request.Length, Encoding.UTF8.GetString(request)).ConfigureAwait(false);
+    }
+
     private async Task NotifyDataSentAsync(byte[] data)
     {
         await this.LogMessageAsync($"SEND {data.Length} bytes").ConfigureAwait(false);
@@ -204,6 +220,10 @@ internal class ClientConnection
         await this.onStartingEvent.NotifyObserversAsync(new ClientConnectionEventArgs(this.connectionId)).ConfigureAwait(false);
         byte[] buffer = new byte[this.bufferSize];
         List<byte> pending = [];
+
+        // A client using HTTP/2 always starts by sending a fixed preface, whether or not it also negotiated
+        // the protocol while securing the connection, so that is all that is needed to recognize one.
+        bool isProtocolKnown = this.protocols == HttpProtocols.Http1;
         try
         {
             while (true)
@@ -219,6 +239,45 @@ internal class ClientConnection
                 }
 
                 pending.AddRange(new ArraySegment<byte>(buffer, 0, bytesRead));
+
+                if (!isProtocolKnown)
+                {
+                    bool matchesPreface = Http2Session.MatchesPreface(pending);
+                    if (matchesPreface && pending.Count < Http2Session.PrefaceLength)
+                    {
+                        // Not enough has been received to tell.
+                        continue;
+                    }
+
+                    isProtocolKnown = true;
+                    if (matchesPreface)
+                    {
+                        pending.RemoveRange(0, Http2Session.PrefaceLength);
+                        this.http2Session = new Http2Session(
+                            this.clientStream,
+                            this.httpProcessor,
+                            this.connectionId,
+                            this.NotifyHttp2RequestReceivedAsync,
+                            this.NotifyDataSentAsync,
+                            this.LogMessageAsync);
+                        await this.http2Session.StartAsync().ConfigureAwait(false);
+                    }
+                    else if (this.protocols == HttpProtocols.Http2)
+                    {
+                        await this.LogMessageAsync("Closing connection from a client that is not using HTTP/2").ConfigureAwait(false);
+                        break;
+                    }
+                }
+
+                if (this.http2Session is not null)
+                {
+                    if (!await this.http2Session.ProcessReceivedDataAsync(pending).ConfigureAwait(false))
+                    {
+                        break;
+                    }
+
+                    continue;
+                }
 
                 // Process as many complete messages as the buffer contains.
                 // A single ReadAsync may deliver more than one message (e.g. pipelined
@@ -257,6 +316,11 @@ internal class ClientConnection
         }
 
         this.clientStream.Dispose();
+        if (this.http2Session is not null)
+        {
+            await this.http2Session.CompleteAsync().ConfigureAwait(false);
+        }
+
         this.receiveEndedTaskCompletionSource.TrySetResult(true);
         await this.onStoppedEvent.NotifyObserversAsync(new ClientConnectionEventArgs(this.connectionId)).ConfigureAwait(false);
     }
