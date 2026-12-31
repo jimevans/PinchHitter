@@ -1,21 +1,20 @@
 namespace PinchHitter;
 
-[TestFixture]
 public class PinchHitterExceptionTests
 {
-    [Test]
+    [Fact]
     public void TestCanCreateException()
     {
         PinchHitterException exception = new("Test message");
-        Assert.That(exception.Message, Is.EqualTo("Test message"));
+        Assert.Equal("Test message", exception.Message);
     }
 
-    [Test]
+    [Fact]
     public void TestCanCreateExceptionWithInnerException()
     {
         InvalidOperationException innerException = new("Inner exception message");
         PinchHitterException  exception = new("Test message", innerException);
-        Assert.That(exception.Message, Is.EqualTo("Test message"));
-        Assert.That(exception.InnerException, Is.EqualTo(innerException));
+        Assert.Equal("Test message", exception.Message);
+        Assert.Equal(innerException, exception.InnerException);
     }
 }

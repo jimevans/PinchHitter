@@ -8,10 +8,9 @@ namespace PinchHitter;
 using System.Net;
 using System.Threading.Tasks;
 
-[TestFixture]
 public class WebSocketHandshakeRequestHandlerTests
 {
-    [Test]
+    [Fact]
     public async Task TestHandlerReturnsExpectedHandshakeResponse()
     {
         // Use the RFC 6455 Section 1.3 canonical key/accept pair to verify the
@@ -27,15 +26,13 @@ public class WebSocketHandshakeRequestHandlerTests
         WebSocketHandshakeRequestHandler handler = new();
         HttpResponse response = await handler.HandleRequestAsync("connectionId", request);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.SwitchingProtocols));
-            Assert.That(response.Headers, Contains.Key("Connection"));
-            Assert.That(response.Headers["Connection"][0], Is.EqualTo("Upgrade"));
-            Assert.That(response.Headers, Contains.Key("Upgrade"));
-            Assert.That(response.Headers["Upgrade"][0], Is.EqualTo("websocket"));
-            Assert.That(response.Headers, Contains.Key("Sec-WebSocket-Accept"));
-            Assert.That(response.Headers["Sec-WebSocket-Accept"][0], Is.EqualTo(expectedAcceptValue));
-        });
+        Assert.Multiple(
+            () => Assert.Equal(HttpStatusCode.SwitchingProtocols, response.StatusCode),
+            () => Assert.Contains("Connection", response.Headers),
+            () => Assert.Equal("Upgrade", response.Headers["Connection"][0]),
+            () => Assert.Contains("Upgrade", response.Headers),
+            () => Assert.Equal("websocket", response.Headers["Upgrade"][0]),
+            () => Assert.Contains("Sec-WebSocket-Accept", response.Headers),
+            () => Assert.Equal(expectedAcceptValue, response.Headers["Sec-WebSocket-Accept"][0]));
     }
 }
