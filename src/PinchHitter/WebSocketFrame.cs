@@ -13,8 +13,9 @@ public class WebSocketFrame
     private readonly WebSocketOpcodeType opcode;
     private readonly byte[] data;
 
-    private WebSocketFrame(WebSocketOpcodeType opcode, byte[] frameData)
+    private WebSocketFrame(WebSocketOpcodeType opcode, byte[] frameData, bool isFinal = true)
     {
+        this.IsFinal = isFinal;
         this.opcode = opcode;
         this.data = frameData;
     }
@@ -23,6 +24,11 @@ public class WebSocketFrame
     /// Gets the opcode for this frame.
     /// </summary>
     public WebSocketOpcodeType Opcode => this.opcode;
+
+    /// <summary>
+    /// Gets a value indicating whether this frame is the last, or only, frame of a message.
+    /// </summary>
+    public bool IsFinal { get; }
 
     /// <summary>
     /// Gets the byte array containing the data for this frame.
@@ -55,7 +61,7 @@ public class WebSocketFrame
             decoded[index] = Convert.ToByte(buffer[offset + index] ^ key.Array![Convert.ToInt32(key.Offset + (index % 4))]);
         }
 
-        return new WebSocketFrame(header.Opcode, decoded);
+        return new WebSocketFrame(header.Opcode, decoded, header.IsFinal);
     }
 
     /// <summary>

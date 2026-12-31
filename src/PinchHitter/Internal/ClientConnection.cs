@@ -40,6 +40,11 @@ internal class ClientConnection
     private int ignoreCloseRequestFlag = 0;
     private Http2Session? http2Session;
 
+    // The data of a WebSocket message of which the last frame has not been received.
+    private List<byte>? messageData;
+    private WebSocketOpcodeType messageOpcode;
+    private int messageByteCount;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="ClientConnection"/> class.
     /// </summary>
@@ -70,7 +75,7 @@ internal class ClientConnection
 
     /// <summary>
     /// Gets the event raised when data is received from this client connection. For WebSocket connections,
-    /// this event is only raised for text frames.
+    /// this event is only raised for text messages, once all of the frames of the message are received.
     /// </summary>
     public ServerObservableEvent<ClientConnectionDataReceivedEventArgs> OnDataReceived => this.onDataReceivedEvent;
 
@@ -440,15 +445,11 @@ internal class ClientConnection
     {
         await this.LogMessageAsync($"RECV {frameData.Length} bytes").ConfigureAwait(false);
 
-        // Note: We do not handle continuation frames (WebSocketOpcodeType.Fragment)
-        // in this implementation. Consider it a feature for a future iteration.
-        // We also do not handle ping and pong frames. We purposefully do not
-        // notification of the receipt of binary frames.
+        // Note: We do not handle ping and pong frames.
         WebSocketFrame frame = WebSocketFrame.Decode(frameData);
-        if (frame.Opcode == WebSocketOpcodeType.Text)
+        if (frame.Opcode is WebSocketOpcodeType.Text or WebSocketOpcodeType.Binary or WebSocketOpcodeType.Fragment)
         {
-            string text = Encoding.UTF8.GetString(frame.Data);
-            await this.NotifyDataReceivedAsync(frameData.Length, text).ConfigureAwait(false);
+            await this.ProcessWebSocketDataFrameAsync(frame, frameData.Length).ConfigureAwait(false);
         }
 
         if (frame.Opcode == WebSocketOpcodeType.Close)
@@ -460,6 +461,42 @@ internal class ClientConnection
             }
 
             this.State = WebSocketState.Closed;
+        }
+    }
+
+    private async Task ProcessWebSocketDataFrameAsync(WebSocketFrame frame, int byteCount)
+    {
+        // The first frame of a message has the opcode for its type, and any others continue it.
+        bool isFirstFrame = frame.Opcode != WebSocketOpcodeType.Fragment;
+        if (isFirstFrame != (this.messageData is null))
+        {
+            await this.LogMessageAsync("Closing connection from a client that sent the frames of a WebSocket message out of order").ConfigureAwait(false);
+            this.State = WebSocketState.Closed;
+            return;
+        }
+
+        if (this.messageData is null)
+        {
+            this.messageData = [];
+            this.messageOpcode = frame.Opcode;
+            this.messageByteCount = 0;
+        }
+
+        this.messageData.AddRange(frame.Data);
+        this.messageByteCount += byteCount;
+        if (!frame.IsFinal)
+        {
+            return;
+        }
+
+        byte[] data = [.. this.messageData];
+        this.messageData = null;
+
+        // We purposefully do not notify of the receipt of binary messages. Text can only be
+        // decoded once complete, because a character can be split between frames.
+        if (this.messageOpcode == WebSocketOpcodeType.Text)
+        {
+            await this.NotifyDataReceivedAsync(this.messageByteCount, Encoding.UTF8.GetString(data)).ConfigureAwait(false);
         }
     }
 
