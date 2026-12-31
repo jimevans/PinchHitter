@@ -2,6 +2,7 @@ namespace PinchHitter;
 
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Json;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -173,6 +174,114 @@ public class ServerTests
         // The connection remains usable.
         Assert.Equal("hello world", await client.GetStringAsync($"http://localhost:{server.Port}/", TestContext.Current.CancellationToken));
         Assert.Single(connectionIds);
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(1024)]
+    public async Task TestServerCanProcessRequestsWithChunkedBodies(int bufferSize)
+    {
+        await using Server server = new() { BufferSize = bufferSize };
+        await server.StartAsync();
+        ConcurrentQueue<string> bodies = [];
+        WebResourceRequestHandler handler = new("hello world");
+        handler.OnRequestHandling.AddObserver((e) => bodies.Enqueue(e.Body));
+        server.RegisterHandler("/", HttpRequestMethod.Post, handler);
+
+        // The length of JSON content is not known in advance, so it is sent in chunks. The second request
+        // shows that all of the first was recognized, as both use the same connection.
+        using HttpClient client = new() { Timeout = TestSignal.Timeout };
+        foreach (string value in new[] { "first", new string('x', 20_000) })
+        {
+            using HttpResponseMessage response = await client.PostAsJsonAsync($"http://localhost:{server.Port}/", value, TestContext.Current.CancellationToken);
+            Assert.True(response.RequestMessage?.Headers.TransferEncodingChunked);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        Assert.Equal(["\"first\"", $"\"{new string('x', 20_000)}\""], bodies);
+    }
+
+    [Theory]
+    [InlineData("Transfer-Encoding: chunked", "4\r\nbody\r\n0\r\n\r\n", "body")]
+    [InlineData("transfer-encoding: gzip, Chunked", "4\r\nbody\r\n0\r\n\r\n", "body")]
+    [InlineData("Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked", "4\r\nbody\r\n0\r\n\r\n", "body")]
+    [InlineData("Content-Length: 1\r\nTransfer-Encoding: chunked", "4\r\nbody\r\n0\r\n\r\n", "body")]
+    [InlineData("Transfer-Encoding: chunked", "0\r\n\r\n", "")]
+    [InlineData("Transfer-Encoding: chunked", "A;name=value\r\n0123456789\r\n1 \r\na\r\n00\r\nTrailer: value\r\nOther: value\r\n\r\n", "0123456789a")]
+    [InlineData("Transfer-Encoding: chunked", "4\r\n0\r\n\r\r\n0\r\n\r\n", "0\n\r")]
+    [InlineData("Content-Length: 4", "body", "body")]
+    [InlineData("Content-Length: -1", "", "")]
+    [InlineData("X-Name: \u00e9\u00e9\u00e9\r\nContent-Length: 4", "body", "body")]
+    public async Task TestServerRecognizesEndOfRequest(string headers, string content, string expectedBody)
+    {
+        string request = $"POST / HTTP/1.1\r\nHost: example.com\r\n{headers}\r\n\r\n{content}";
+        await using Server server = new();
+        await server.StartAsync();
+        ConcurrentQueue<string> bodies = [];
+        WebResourceRequestHandler handler = new("hello world");
+        handler.OnRequestHandling.AddObserver((e) => bodies.Enqueue(e.Body));
+        server.RegisterHandler("/", HttpRequestMethod.Post, handler);
+        server.RegisterHandler("/", new WebResourceRequestHandler("second response"));
+        ConcurrentQueue<string> received = [];
+        server.OnDataReceived.AddObserver((e) => received.Enqueue(e.Data));
+
+        using TcpClient client = new();
+        await client.ConnectAsync("127.0.0.1", server.Port, TestContext.Current.CancellationToken);
+        string responses = await ExchangeAsync(client, $"{request}GET / HTTP/1.1\r\nHost: example.com\r\n\r\n", "second response");
+        Assert.Contains("hello world", responses);
+        Assert.Equal([expectedBody], bodies);
+
+        // The event provides the data as it was received.
+        Assert.Equal([request, "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"], received);
+    }
+
+    [Fact]
+    public async Task TestServerCanDecodeCharacterSplitBetweenChunks()
+    {
+        await using Server server = new();
+        await server.StartAsync();
+        string? body = null;
+        WebResourceRequestHandler handler = new("hello world");
+        handler.OnRequestHandling.AddObserver((e) => { body = e.Body; });
+        server.RegisterHandler("/", HttpRequestMethod.Post, handler);
+        using TcpClient client = new();
+        await client.ConnectAsync("127.0.0.1", server.Port, TestContext.Current.CancellationToken);
+        byte[] request = [.. "POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n"u8, 0xC3, .. "\r\n1\r\n"u8, 0xA9, .. "\r\n0\r\n\r\n"u8];
+        await ExchangeAsync(client, request, "hello world");
+        Assert.Equal("\u00e9", body);
+    }
+
+    [Fact]
+    public async Task TestServerClosesConnectionWhenProcessingRequestWithoutRecognizableEndFails()
+    {
+        await using Server server = new(0, new FailingRequestProcessor());
+        await server.StartAsync();
+        using TcpClient client = new();
+        await client.ConnectAsync("127.0.0.1", server.Port, TestContext.Current.CancellationToken);
+        string response = await ExchangeAsync(client, "POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: gzip\r\n\r\nbody", "</html>");
+        Assert.StartsWith("HTTP/1.1 500 Internal Server Error\r\n", response);
+        int bytesRead = await client.GetStream().ReadAsync(new byte[1], TestContext.Current.CancellationToken).AsTask().WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        Assert.Equal(0, bytesRead);
+    }
+
+    [Theory]
+    [InlineData("chunked", "x\r\n")]
+    [InlineData("chunked", "\r\n")]
+    [InlineData("chunked", "-1\r\n")]
+    [InlineData("chunked", "FFFFFFFF\r\n")]
+    [InlineData("chunked", "4\r\nbody!!")]
+    [InlineData("gzip", "body")]
+    public async Task TestServerRejectsRequestWithoutRecognizableEnd(string transferEncoding, string content)
+    {
+        await using Server server = new();
+        await server.StartAsync();
+        server.RegisterHandler("/", HttpRequestMethod.Post, new WebResourceRequestHandler("hello world"));
+        using TcpClient client = new();
+        await client.ConnectAsync("127.0.0.1", server.Port, TestContext.Current.CancellationToken);
+        string response = await ExchangeAsync(client, $"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: {transferEncoding}\r\n\r\n{content}", "</html>");
+        Assert.StartsWith("HTTP/1.1 400 Bad Request\r\n", response);
+        int bytesRead = await client.GetStream().ReadAsync(new byte[1], TestContext.Current.CancellationToken).AsTask().WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+        Assert.Equal(0, bytesRead);
     }
 
     [Theory]
@@ -1893,6 +2002,27 @@ public class ServerTests
         Assert.Equal("Client connected", logWhenDataSent[0]);
         Assert.StartsWith("RECV", logWhenDataSent[1]);
         Assert.StartsWith("SEND", logWhenDataSent[2]);
+    }
+
+    private static Task<string> ExchangeAsync(TcpClient client, string data, string expectedEnd) => ExchangeAsync(client, Encoding.UTF8.GetBytes(data), expectedEnd);
+
+    /// <summary>
+    /// Sends data to the server, and returns everything received up to and including the expected end.
+    /// </summary>
+    private static async Task<string> ExchangeAsync(TcpClient client, byte[] data, string expectedEnd)
+    {
+        NetworkStream stream = client.GetStream();
+        await stream.WriteAsync(data, TestContext.Current.CancellationToken);
+        StringBuilder received = new();
+        byte[] buffer = new byte[1024];
+        while (!received.ToString().EndsWith(expectedEnd))
+        {
+            int bytesRead = await stream.ReadAsync(buffer, TestContext.Current.CancellationToken).AsTask().WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+            Assert.NotEqual(0, bytesRead);
+            received.Append(Encoding.UTF8.GetString(buffer, 0, bytesRead));
+        }
+
+        return received.ToString();
     }
 
     internal static X509Certificate2 CreateTestCertificate()

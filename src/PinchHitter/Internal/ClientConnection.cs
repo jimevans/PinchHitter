@@ -194,6 +194,32 @@ internal class ClientConnection
         await this.NotifyDataSentAsync(data).ConfigureAwait(false);
     }
 
+    private static bool TryGetWebSocketFrameLength(List<byte> pending, out int frameLength)
+    {
+        // The length is in the header of the frame, which is at least 2 bytes long.
+        frameLength = 0;
+        if (pending.Count < 2)
+        {
+            return false;
+        }
+
+        WebSocketFrameHeader header = WebSocketFrameHeader.Decode([.. pending]);
+        if (!header.IsHeaderComplete)
+        {
+            return false;
+        }
+
+        // The total length includes that of the header, with the encoded payload length and mask key.
+        long totalFrameLength = header.PayloadStartOffset + header.PayloadLength;
+        if (pending.Count < totalFrameLength)
+        {
+            return false;
+        }
+
+        frameLength = Convert.ToInt32(totalFrameLength);
+        return true;
+    }
+
     private async Task LogMessageAsync(string message)
     {
         await this.onLogMessageEvent.NotifyObserversAsync(new ClientConnectionLogMessageEventArgs(message)).ConfigureAwait(false);
@@ -285,12 +311,8 @@ internal class ClientConnection
                 // Process as many complete messages as the buffer contains.
                 // A single ReadAsync may deliver more than one message (e.g. pipelined
                 // HTTP requests, or back-to-back WebSocket frames).
-                while (this.TryGetCompleteMessageLength(pending, out int messageLength))
+                while (await this.TryProcessMessageAsync(pending).ConfigureAwait(false))
                 {
-                    byte[] message = pending.GetRange(0, messageLength).ToArray();
-                    await this.ProcessIncomingDataAsync(message, messageLength).ConfigureAwait(false);
-                    pending.RemoveRange(0, messageLength);
-
                     if (this.State == WebSocketState.Closed)
                     {
                         break;
@@ -335,73 +357,109 @@ internal class ClientConnection
     }
 
     /// <summary>
-    /// Asynchronously processes incoming data from the client.
+    /// Asynchronously processes the first message in received data, removing it from the data.
     /// </summary>
-    /// <param name="buffer">A byte array buffer containing the data.</param>
-    /// <param name="receivedLength">The length of the data in the buffer.</param>
-    /// <returns>The task object representing the asynchronous operation.</returns>
-    private async Task ProcessIncomingDataAsync(byte[] buffer, int receivedLength)
+    /// <param name="pending">The received data.</param>
+    /// <returns>
+    /// A task whose result is <see langword="true"/> if a message was processed, or
+    /// <see langword="false"/> if the data does not contain a complete message.
+    /// </returns>
+    private async Task<bool> TryProcessMessageAsync(List<byte> pending)
     {
-        await this.LogMessageAsync($"RECV {receivedLength} bytes").ConfigureAwait(false);
         if (this.State == WebSocketState.None)
         {
-            // A WebSocket connection has not yet been established. Treat the
-            // incoming data as a standard HTTP request. If the HTTP request
-            // is a request to upgrade the connection, we will handle sending
-            // the expected response in ProcessHttpRequest.
-            string rawRequest = Encoding.UTF8.GetString(buffer, 0, receivedLength);
-            await this.NotifyDataReceivedAsync(receivedLength, rawRequest).ConfigureAwait(false);
-            _ = HttpRequest.TryParse(rawRequest, this.isSecure, out HttpRequest request);
-            HttpResponse response;
-            try
+            Http1RequestData? requestData = Http1RequestData.TakeFrom(pending);
+            if (requestData is null)
             {
-                response = await this.httpProcessor.ProcessRequestAsync(this.connectionId, request).ConfigureAwait(false);
-            }
-            catch (Exception e)
-            {
-                // An error in a request handler, of any kind, must not leave the client without a response.
-                await this.LogMessageAsync($"HTTP/1.1 request failed: {e.Message}").ConfigureAwait(false);
-                response = await new InternalServerErrorRequestHandler().HandleRequestAsync(this.connectionId, request).ConfigureAwait(false);
-                await this.SendResponseAsync(request, response).ConfigureAwait(false);
-                return;
+                return false;
             }
 
-            if (request.IsWebSocketHandshakeRequest)
+            await this.ProcessHttpRequestAsync(requestData).ConfigureAwait(false);
+            if (!requestData.IsValid)
             {
-                this.State = WebSocketState.Connecting;
-            }
-
-            await this.SendResponseAsync(request, response).ConfigureAwait(false);
-
-            if (request.IsWebSocketHandshakeRequest)
-            {
-                this.State = WebSocketState.Open;
-                this.webSocketOpenedTaskCompletionSource.TrySetResult(true);
-            }
-        }
-        else
-        {
-            // Note: We do not handle continuation frames (WebSocketOpcodeType.Fragment)
-            // in this implementation. Consider it a feature for a future iteration.
-            // We also do not handle ping and pong frames. We purposefully do not
-            // notification of the receipt of binary frames.
-            WebSocketFrame frame = WebSocketFrame.Decode(buffer);
-            if (frame.Opcode == WebSocketOpcodeType.Text)
-            {
-                string text = Encoding.UTF8.GetString(frame.Data);
-                await this.NotifyDataReceivedAsync(receivedLength, text).ConfigureAwait(false);
-            }
-
-            if (frame.Opcode == WebSocketOpcodeType.Close)
-            {
-                if (!this.IgnoreCloseRequest && this.State != WebSocketState.CloseSent)
-                {
-                    this.State = WebSocketState.CloseReceived;
-                    await this.SendCloseFrameAsync("Acknowledge close").ConfigureAwait(false);
-                }
-
+                // The connection must be closed, because there is no way to know where the next request starts.
                 this.State = WebSocketState.Closed;
             }
+
+            return true;
+        }
+
+        if (!TryGetWebSocketFrameLength(pending, out int frameLength))
+        {
+            return false;
+        }
+
+        byte[] frameData = [.. pending.GetRange(0, frameLength)];
+        pending.RemoveRange(0, frameLength);
+        await this.ProcessWebSocketFrameAsync(frameData).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// Asynchronously processes an HTTP request. If it is a request to upgrade the connection
+    /// to use the WebSocket protocol, the connection is open when this completes.
+    /// </summary>
+    /// <param name="requestData">The data of the request.</param>
+    /// <returns>The task object representing the asynchronous operation.</returns>
+    private async Task ProcessHttpRequestAsync(Http1RequestData requestData)
+    {
+        await this.LogMessageAsync($"RECV {requestData.RawData.Length} bytes").ConfigureAwait(false);
+        await this.NotifyDataReceivedAsync(requestData.RawData.Length, Encoding.UTF8.GetString(requestData.RawData)).ConfigureAwait(false);
+
+        // Parsing fails if the data is not valid, which results in the appropriate response.
+        _ = HttpRequest.TryParse(Encoding.UTF8.GetString(requestData.DecodedData), this.isSecure, out HttpRequest request);
+        HttpResponse response;
+        try
+        {
+            response = await this.httpProcessor.ProcessRequestAsync(this.connectionId, request).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            // An error in a request handler, of any kind, must not leave the client without a response.
+            await this.LogMessageAsync($"HTTP/1.1 request failed: {e.Message}").ConfigureAwait(false);
+            response = await new InternalServerErrorRequestHandler().HandleRequestAsync(this.connectionId, request).ConfigureAwait(false);
+            await this.SendResponseAsync(request, response).ConfigureAwait(false);
+            return;
+        }
+
+        if (request.IsWebSocketHandshakeRequest)
+        {
+            this.State = WebSocketState.Connecting;
+        }
+
+        await this.SendResponseAsync(request, response).ConfigureAwait(false);
+
+        if (request.IsWebSocketHandshakeRequest)
+        {
+            this.State = WebSocketState.Open;
+            this.webSocketOpenedTaskCompletionSource.TrySetResult(true);
+        }
+    }
+
+    private async Task ProcessWebSocketFrameAsync(byte[] frameData)
+    {
+        await this.LogMessageAsync($"RECV {frameData.Length} bytes").ConfigureAwait(false);
+
+        // Note: We do not handle continuation frames (WebSocketOpcodeType.Fragment)
+        // in this implementation. Consider it a feature for a future iteration.
+        // We also do not handle ping and pong frames. We purposefully do not
+        // notification of the receipt of binary frames.
+        WebSocketFrame frame = WebSocketFrame.Decode(frameData);
+        if (frame.Opcode == WebSocketOpcodeType.Text)
+        {
+            string text = Encoding.UTF8.GetString(frame.Data);
+            await this.NotifyDataReceivedAsync(frameData.Length, text).ConfigureAwait(false);
+        }
+
+        if (frame.Opcode == WebSocketOpcodeType.Close)
+        {
+            if (!this.IgnoreCloseRequest && this.State != WebSocketState.CloseSent)
+            {
+                this.State = WebSocketState.CloseReceived;
+                await this.SendCloseFrameAsync("Acknowledge close").ConfigureAwait(false);
+            }
+
+            this.State = WebSocketState.Closed;
         }
     }
 
@@ -415,76 +473,5 @@ internal class ClientConnection
     {
         WebSocketFrame closeFrame = WebSocketFrame.Encode(Encoding.UTF8.GetBytes(message), WebSocketOpcodeType.Close);
         await this.SendDataAsync(closeFrame.Data).ConfigureAwait(false);
-    }
-
-    private bool TryGetCompleteMessageLength(List<byte> pending, out int messageLength)
-    {
-        if (this.State == WebSocketState.None)
-        {
-            // We are in HTTP 1 mode, so find the end-of-headers marker
-            string text = Encoding.UTF8.GetString(pending.ToArray());
-            int headerEnd = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-            if (headerEnd < 0)
-            {
-                // Headers not fully received yet
-                messageLength = 0;
-                return false;
-            }
-
-            // Quick scan for Content-Length without a full parse
-            int contentLength = 0;
-            string[] lines = text.Substring(0, headerEnd).Split(["\r\n"], StringSplitOptions.None);
-            foreach (string line in lines)
-            {
-                if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
-                {
-                    _ = int.TryParse(line.Substring("Content-Length:".Length).Trim(), out contentLength);
-                    break;
-                }
-            }
-
-            // +4 for the \r\n\r\n itself
-            int requiredLength = headerEnd + 4 + contentLength;
-            if (pending.Count < requiredLength)
-            {
-                 // Body not fully received yet
-                messageLength = 0;
-                return false;
-            }
-
-            messageLength = requiredLength;
-            return true;
-        }
-        else
-        {
-            // We are in WebSocket mode, so we need to parse the frame header
-            // to determine the message length. We need at least 2 bytes for
-            // the frame header.
-            if (pending.Count < 2)
-            {
-                messageLength = 0;
-                return false;
-            }
-
-            // If we don't have a complete header yet, we can't determine the message length.
-            WebSocketFrameHeader header = WebSocketFrameHeader.Decode(pending.ToArray());
-            if (!header.IsHeaderComplete)
-            {
-                messageLength = 0;
-                return false;
-            }
-
-            // Total message length is length of the header (including encoded payload
-            // length and mask key) plus the payload length.
-            long totalFrameLength = header.PayloadStartOffset + header.PayloadLength;
-            if (pending.Count < totalFrameLength)
-            {
-                messageLength = 0;
-                return false;
-            }
-
-            messageLength = Convert.ToInt32(totalFrameLength);
-            return true;
-        }
     }
 }
