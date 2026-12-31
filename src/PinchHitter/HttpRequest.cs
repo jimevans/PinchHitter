@@ -92,6 +92,9 @@ public class HttpRequest
         string relativeUrl = match.Groups[2].Value;
         result.httpVersion = match.Groups[3].Value;
 
+        // The response to a request depends on its method, even if the rest of the request is invalid.
+        bool isMethodValid = Enum.TryParse<HttpRequestMethod>(method, true, out result.method);
+
         currentLine++;
 
         while (currentLine < requestLines.Length && requestLines[currentLine].Length > 0)
@@ -129,7 +132,7 @@ public class HttpRequest
             host = result.headers["Host"][0];
         }
 
-        if (!Enum.TryParse<HttpRequestMethod>(method, true, out result.method))
+        if (!isMethodValid)
         {
             parsedRequest = result;
             return false;
