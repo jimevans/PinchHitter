@@ -418,10 +418,12 @@ internal sealed class Http2Session
 
             // The response to a HEAD request describes a body, but does not include it.
             byte[] body = request.Method == HttpRequestMethod.Head ? [] : response.BodyContentBytes.ToArray();
-            await this.SendResponseAsync(stream, response, body).ConfigureAwait(false);
+            bool isSent = await this.SendResponseAsync(stream, response, body).ConfigureAwait(false);
 
-            // The stream is already closed if the response was abandoned.
-            if (this.CloseStream(stream.Id))
+            // Whether the stream is still open does not matter here, as the client can close it, or the
+            // whole connection, as soon as it has received the response.
+            this.CloseStream(stream.Id);
+            if (isSent)
             {
                 await this.onResponseSent([.. Encoding.UTF8.GetBytes(Http2MessageConverter.CreateResponseHead(response)), .. body]).ConfigureAwait(false);
             }
@@ -444,8 +446,20 @@ internal sealed class Http2Session
         }
     }
 
-    private async Task SendResponseAsync(Http2Stream stream, HttpResponse response, byte[] body)
+    /// <summary>
+    /// Asynchronously sends a response, abandoning it if the stream is closed first.
+    /// </summary>
+    /// <param name="stream">The stream of the response.</param>
+    /// <param name="response">The response.</param>
+    /// <param name="body">The body to send, which may differ from that of the response.</param>
+    /// <returns>A task whose result is <see langword="true"/> if all of the response was sent; otherwise, <see langword="false"/>.</returns>
+    private async Task<bool> SendResponseAsync(Http2Stream stream, HttpResponse response, byte[] body)
     {
+        if (this.FindStream(stream.Id) is null)
+        {
+            return false;
+        }
+
         // Headers too large for one frame continue in others.
         byte[] block = HpackEncoder.Encode(Http2MessageConverter.CreateResponseHeaders(response));
         List<Http2Frame> headerFrames = [];
@@ -458,22 +472,24 @@ internal sealed class Http2Session
             headerFrames.Add(new Http2Frame(type, flags, stream.Id, block.AsSpan(offset, length).ToArray()));
         }
 
-        await this.SendFramesAsync([.. headerFrames]).ConfigureAwait(false);
-
+        // A failure to send closes every stream, which also ends the loop below.
+        bool isSent = await this.SendFramesAsync([.. headerFrames]).ConfigureAwait(false);
         int bytesSent = 0;
         while (bytesSent < body.Length)
         {
             int length = await this.ReserveSendWindowAsync(stream, body.Length - bytesSent).ConfigureAwait(false);
             if (length == 0)
             {
-                return;
+                return false;
             }
 
             byte[] payload = body.AsSpan(bytesSent, length).ToArray();
             bytesSent += length;
             Http2FrameFlags flags = bytesSent == body.Length ? Http2FrameFlags.EndStream : Http2FrameFlags.None;
-            await this.SendFramesAsync(new Http2Frame(Http2FrameType.Data, flags, stream.Id, payload)).ConfigureAwait(false);
+            isSent &= await this.SendFramesAsync(new Http2Frame(Http2FrameType.Data, flags, stream.Id, payload)).ConfigureAwait(false);
         }
+
+        return isSent;
     }
 
     /// <summary>
@@ -556,7 +572,12 @@ internal sealed class Http2Session
         this.sendStateChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private async Task SendFramesAsync(params Http2Frame[] frames)
+    /// <summary>
+    /// Asynchronously sends frames together, so that no others can come between them.
+    /// </summary>
+    /// <param name="frames">The frames.</param>
+    /// <returns>A task whose result is <see langword="true"/> if the frames were sent; otherwise, <see langword="false"/>.</returns>
+    private async Task<bool> SendFramesAsync(params Http2Frame[] frames)
     {
         byte[] data = [.. frames.SelectMany(frame => frame.ToByteArray())];
         await this.writeSemaphore.WaitAsync().ConfigureAwait(false);
@@ -564,12 +585,14 @@ internal sealed class Http2Session
         {
             await this.clientStream.WriteAsync(data, 0, data.Length).ConfigureAwait(false);
             await this.clientStream.FlushAsync().ConfigureAwait(false);
+            return true;
         }
         catch (Exception)
         {
             // The connection is no longer usable, whatever the reason. Reading from it will also fail,
             // which ends the connection, so all there is to do here is to abandon any responses.
             this.CloseAllStreams();
+            return false;
         }
         finally
         {

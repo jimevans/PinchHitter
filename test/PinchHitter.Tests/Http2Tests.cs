@@ -143,6 +143,7 @@ public class Http2Tests
         await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", TestContext.Current.CancellationToken);
     }
 
+#if !LIBRARY_NETSTANDARD2_0
     [Theory]
     [InlineData(HttpProtocols.Http2)]
     [InlineData(HttpProtocols.Http1AndHttp2)]
@@ -155,6 +156,28 @@ public class Http2Tests
         Assert.Equal(HttpVersion.Version20, response.Version);
         Assert.Equal("hello world", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
     }
+
+    [Fact]
+    public async Task TestClientOfferingBothProtocolsOverTlsUsesHttp2()
+    {
+        await using Server server = await StartSecureServerAsync(HttpProtocols.Http1AndHttp2);
+        using SslStream stream = await ConnectSecurelyAsync(server, SslApplicationProtocol.Http11, SslApplicationProtocol.Http2);
+        Assert.Equal(SslApplicationProtocol.Http2, stream.NegotiatedApplicationProtocol);
+    }
+#else
+    [Fact]
+    public async Task TestClientOfferingBothProtocolsOverTlsUsesHttp1()
+    {
+        // The .NET Standard 2.0 version of the library does not negotiate the protocol.
+        await using Server server = await StartSecureServerAsync(HttpProtocols.Http1AndHttp2);
+        server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
+        using HttpClient client = CreateHttp2Client();
+        client.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
+        using HttpResponseMessage response = await client.GetAsync($"https://localhost:{server.Port}/", TestContext.Current.CancellationToken);
+        Assert.Equal(HttpVersion.Version11, response.Version);
+        Assert.Equal("hello world", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+    }
+#endif
 
     [Theory]
     [InlineData(HttpProtocols.Http1)]
@@ -169,14 +192,6 @@ public class Http2Tests
         byte[] statusLine = new byte[15];
         await stream.ReadExactlyAsync(statusLine, TestContext.Current.CancellationToken).AsTask().WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
         Assert.Equal("HTTP/1.1 200 OK", Encoding.ASCII.GetString(statusLine));
-    }
-
-    [Fact]
-    public async Task TestClientOfferingBothProtocolsOverTlsUsesHttp2()
-    {
-        await using Server server = await StartSecureServerAsync(HttpProtocols.Http1AndHttp2);
-        using SslStream stream = await ConnectSecurelyAsync(server, SslApplicationProtocol.Http11, SslApplicationProtocol.Http2);
-        Assert.Equal(SslApplicationProtocol.Http2, stream.NegotiatedApplicationProtocol);
     }
 
     [Fact]
@@ -501,6 +516,92 @@ public class Http2Tests
         Assert.Equal("hello world", response.Text);
         await server.StopAsync();
         Assert.Single(responses);
+    }
+
+    [Fact]
+    public async Task TestClientCanCancelRequestBeingProcessed()
+    {
+        await using Server server = await StartServerAsync();
+        using HeldRequestHandler handler = new();
+        server.RegisterHandler("/held", handler);
+        server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
+        ConcurrentQueue<string> responses = [];
+        server.OnDataSent.AddObserver(e => responses.Enqueue(e.Data));
+        using Http2TestClient client = await ConnectAsync(server, CreateRequestFrame(1, "GET", "/held"));
+        await handler.WaitForRequestAsync();
+        await client.SendAsync(CreateFrame(ResetStream, 0, 1, ToBytes(8)));
+        await client.WaitUntilProcessedAsync();
+        handler.Release();
+
+        // Nothing is sent for the canceled request, and the connection remains usable.
+        await client.SendAsync(CreateRequestFrame(3, "GET", "/"));
+        TestFrame headers = await client.ReadFrameAsync(Headers);
+        TestFrame response = await client.ReadFrameAsync(Data);
+        Assert.Equal((3, 3, "hello world"), (headers.StreamId, response.StreamId, response.Text));
+
+        // Stopping waits for the processing of both requests to complete.
+        await server.StopAsync();
+        Assert.EndsWith("hello world", Assert.Single(responses));
+    }
+
+    [Fact]
+    public async Task TestServerReportsResponseSentWhenClientClosesStreamAfterReceivingIt()
+    {
+        // The server does not learn that it has sent the response until after the client has closed the stream.
+        TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using ServerTests.ReadTrackingTestServer server = new()
+        {
+            Protocols = HttpProtocols.Http2,
+            OnWritten = data => data[3] == Data ? released.Task.WaitAsync(TestSignal.Timeout) : Task.CompletedTask,
+        };
+        await server.StartAsync();
+        server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
+        TaskCompletionSource<string> sent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.OnDataSent.AddObserver(e => sent.SetResult(e.Data));
+
+        byte[] request = CreateRequestFrame(1, "GET", "/");
+        byte[] reset = CreateFrame(ResetStream, 0, 1, ToBytes(0));
+        using Http2TestClient client = await ConnectAsync(server, request);
+        TestFrame response = await client.ReadFrameAsync(Data);
+        Assert.Equal((EndStream, "hello world"), (response.Flags, response.Text));
+        await client.SendAsync(reset);
+
+        // The client also sent the preface and its settings.
+        await server.WaitForReadAfterAsync(24 + 9 + request.Length + reset.Length);
+        released.SetResult();
+        Assert.EndsWith("hello world", await sent.Task.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData(Headers)]
+    [InlineData(Data)]
+    public async Task TestServerDoesNotReportResponseThatCannotBeSent(byte failingType)
+    {
+        TaskCompletionSource failed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using ServerTests.ReadTrackingTestServer server = new()
+        {
+            Protocols = HttpProtocols.Http2,
+            OnWritten = data =>
+            {
+                if (data[3] == failingType)
+                {
+                    failed.SetResult();
+                    throw new IOException("Simulated failure to send");
+                }
+
+                return Task.CompletedTask;
+            },
+        };
+        await server.StartAsync();
+        server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
+        ConcurrentQueue<string> responses = [];
+        server.OnDataSent.AddObserver(e => responses.Enqueue(e.Data));
+        using Http2TestClient client = await ConnectAsync(server, CreateRequestFrame(1, "GET", "/"));
+        await failed.Task.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+
+        // Stopping waits for the processing of the request to complete.
+        await server.StopAsync();
+        Assert.Empty(responses);
     }
 
     [Theory]

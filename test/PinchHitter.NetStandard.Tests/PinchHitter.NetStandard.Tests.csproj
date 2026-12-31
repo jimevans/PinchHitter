@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Runs the tests of PinchHitter.Tests against the netstandard2.0 build of the library. That build
+       is otherwise only used by projects targeting .NET Framework, or an unsupported version of .NET. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);LIBRARY_NETSTANDARD2_0</DefineConstants>
+
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\PinchHitter.Tests\*.cs" LinkBase="Shared" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3.mtp-v2" Version="4.0.4" />
+    <PackageReference Include="coverlet.MTP" Version="10.1.1" />
+
+    <!-- NuGet restores the dependencies of the net11.0 build of the library, so this dependency of the
+         netstandard2.0 build must be added here. The other, System.Memory, is part of .NET itself. -->
+    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="11.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\PinchHitter\PinchHitter.csproj" SetTargetFramework="TargetFramework=netstandard2.0" />
+  </ItemGroup>
+
+</Project>

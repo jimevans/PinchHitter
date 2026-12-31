@@ -1835,7 +1835,7 @@ public class ServerTests
     /// Reports how much of the data sent by its one client the server has read and processed. It substitutes
     /// its own stream at the point where the server would secure the connection, leaving the data unencrypted.
     /// </summary>
-    private class ReadTrackingTestServer : Server
+    internal class ReadTrackingTestServer : Server
     {
         private readonly TaskCompletionSource<ReadTrackingStream> streamCreated = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1843,6 +1843,12 @@ public class ServerTests
         {
             this.Certificate = CreateTestCertificate();
         }
+
+        /// <summary>
+        /// Gets a function called with the data of each write, after it is sent to the client but before
+        /// the server is told that it was. It can delay the server, or simulate a failure by throwing.
+        /// </summary>
+        public Func<byte[], Task> OnWritten { get; init; } = _ => Task.CompletedTask;
 
         /// <summary>
         /// Waits until the server has processed the given number of bytes and asked for more.
@@ -1855,13 +1861,13 @@ public class ServerTests
 
         protected override Task<Stream> UpgradeSslStreamAsync(Stream innerStream, X509Certificate2 certificate)
         {
-            ReadTrackingStream stream = new(innerStream);
+            ReadTrackingStream stream = new(innerStream, this.OnWritten);
             this.streamCreated.SetResult(stream);
             return Task.FromResult<Stream>(stream);
         }
     }
 
-    private class ReadTrackingStream(Stream innerStream) : Stream
+    private class ReadTrackingStream(Stream innerStream, Func<byte[], Task> onWritten) : Stream
     {
         private readonly object waitLock = new();
         private readonly List<(int ByteCount, TaskCompletionSource Reached)> waits = [];
@@ -1915,7 +1921,11 @@ public class ServerTests
 
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
-        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => innerStream.WriteAsync(buffer, offset, count, cancellationToken);
+        public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            await innerStream.WriteAsync(buffer.AsMemory(offset, count), cancellationToken);
+            await onWritten(buffer[offset..(offset + count)]);
+        }
 
         public override void Write(byte[] buffer, int offset, int count) => innerStream.Write(buffer, offset, count);
 

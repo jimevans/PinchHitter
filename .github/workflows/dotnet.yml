@@ -19,19 +19,25 @@ jobs:
     - name: Setup .NET
       uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
-        dotnet-version: 11.0.x
+        dotnet-version: |
+          10.0.x
+          11.0.x
     - name: Restore dependencies
       run: dotnet restore
     - name: Build
       run: dotnet build --no-restore
     - name: Test
       run: >
-        dotnet test --project test/PinchHitter.Tests --no-build --verbosity normal
+        dotnet test --no-build --verbosity normal
         --coverlet --coverlet-output-format lcov
         --coverlet-include "[PinchHitter]*"
-        --results-directory test/coverage --coverlet-file-prefix lcov
+        --coverlet-threshold 100 --coverlet-threshold-type line
+        --coverlet-threshold-type branch --coverlet-threshold-type method
+        --results-directory test/coverage --results-directory-layout per-module
+        --coverlet-file-prefix lcov
     - name: Upload code coverage
       uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
       with:
         github-token: ${{ secrets.GITHUB_TOKEN }}
-        files: test/coverage/lcov.*.info
+        # The reports for the other builds cover the same files, and the test step requires each to be complete.
+        files: test/coverage/PinchHitter.Tests/net11.0_*/lcov.*.info
