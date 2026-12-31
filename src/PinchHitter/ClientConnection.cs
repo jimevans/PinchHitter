@@ -179,7 +179,22 @@ internal class ClientConnection
     {
         await this.clientStream.WriteAsync(data, 0, data.Length).ConfigureAwait(false);
         await this.clientStream.FlushAsync().ConfigureAwait(false);
-        await this.onLogMessageEvent.NotifyObserversAsync(new ClientConnectionLogMessageEventArgs($"SEND {data.Length} bytes")).ConfigureAwait(false);
+        await this.NotifyDataSentAsync(data).ConfigureAwait(false);
+    }
+
+    private async Task LogMessageAsync(string message)
+    {
+        await this.onLogMessageEvent.NotifyObserversAsync(new ClientConnectionLogMessageEventArgs(message)).ConfigureAwait(false);
+    }
+
+    private async Task NotifyDataReceivedAsync(int byteCount, string text)
+    {
+        await this.onDataReceivedEvent.NotifyObserversAsync(new ClientConnectionDataReceivedEventArgs(this.connectionId, byteCount, text)).ConfigureAwait(false);
+    }
+
+    private async Task NotifyDataSentAsync(byte[] data)
+    {
+        await this.LogMessageAsync($"SEND {data.Length} bytes").ConfigureAwait(false);
         string text = Encoding.UTF8.GetString(data);
         await this.onDataSentEvent.NotifyObserversAsync(new ClientConnectionDataSentEventArgs(this.connectionId, data.Length, text)).ConfigureAwait(false);
     }
@@ -254,7 +269,7 @@ internal class ClientConnection
     /// <returns>The task object representing the asynchronous operation.</returns>
     private async Task ProcessIncomingDataAsync(byte[] buffer, int receivedLength)
     {
-        await this.onLogMessageEvent.NotifyObserversAsync(new ClientConnectionLogMessageEventArgs($"RECV {receivedLength} bytes")).ConfigureAwait(false);
+        await this.LogMessageAsync($"RECV {receivedLength} bytes").ConfigureAwait(false);
         if (this.State == WebSocketState.None)
         {
             // A WebSocket connection has not yet been established. Treat the
@@ -262,7 +277,7 @@ internal class ClientConnection
             // is a request to upgrade the connection, we will handle sending
             // the expected response in ProcessHttpRequest.
             string rawRequest = Encoding.UTF8.GetString(buffer, 0, receivedLength);
-            await this.onDataReceivedEvent.NotifyObserversAsync(new ClientConnectionDataReceivedEventArgs(this.connectionId, receivedLength, rawRequest)).ConfigureAwait(false);
+            await this.NotifyDataReceivedAsync(receivedLength, rawRequest).ConfigureAwait(false);
             _ = HttpRequest.TryParse(rawRequest, out HttpRequest request);
             HttpResponse response = await this.httpProcessor.ProcessRequestAsync(this.connectionId, request).ConfigureAwait(false);
             if (request.IsWebSocketHandshakeRequest)
@@ -288,7 +303,7 @@ internal class ClientConnection
             if (frame.Opcode == WebSocketOpcodeType.Text)
             {
                 string text = Encoding.UTF8.GetString(frame.Data);
-                await this.onDataReceivedEvent.NotifyObserversAsync(new ClientConnectionDataReceivedEventArgs(this.connectionId, receivedLength, text)).ConfigureAwait(false);
+                await this.NotifyDataReceivedAsync(receivedLength, text).ConfigureAwait(false);
             }
 
             if (frame.Opcode == WebSocketOpcodeType.Close)
