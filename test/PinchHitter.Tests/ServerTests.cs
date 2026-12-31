@@ -68,10 +68,11 @@ public class ServerTests
 
         using HttpClient client = new();
         HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/");
-        await Task.WhenAll([connectionTaskCompletionSource.Task, dataSentTaskCompletionSource.Task]);
+        ClientConnectionEventArgs connection = await connectionTaskCompletionSource.Task.WaitAsync(TestSignal.Timeout);
+        ServerDataSentEventArgs dataSent = await dataSentTaskCompletionSource.Task.WaitAsync(TestSignal.Timeout);
         string responseContent = await responseMessage.Content.ReadAsStringAsync();
-        Assert.That(dataSentTaskCompletionSource.Task.Result.ConnectionId, Is.EqualTo(connectionTaskCompletionSource.Task.Result.ConnectionId));
-        Assert.That(dataSentTaskCompletionSource.Task.Result.Data, Does.StartWith("HTTP/1.1 200 OK"));
+        Assert.That(dataSent.ConnectionId, Is.EqualTo(connection.ConnectionId));
+        Assert.That(dataSent.Data, Does.StartWith("HTTP/1.1 200 OK"));
     }
 
     [Test]
@@ -79,34 +80,33 @@ public class ServerTests
     {
         await using Server server = new();
         await server.StartAsync();
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
-        ManualResetEventSlim disconnectionEvent = new(false);
+        SemaphoreSlim disconnectionEvent = new(0);
         server.OnClientDisconnected.AddObserver((e) =>
         {
             if (e.ConnectionId == connectionId)
             {
-                disconnectionEvent.Set();
+                disconnectionEvent.Release();
             }
         });
 
         server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
         using HttpClient client = new();
         HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/");
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         string responseContent = await responseMessage.Content.ReadAsStringAsync();
 
         await server.DisconnectAsync(connectionId);
-        bool disconnectEventRaised = disconnectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await disconnectionEvent.WaitForSignalAsync();
         Assert.Multiple(() =>
         {
-            Assert.That(disconnectEventRaised, Is.True);
             Assert.That(async () => await server.DisconnectAsync(connectionId), Throws.InstanceOf<PinchHitterException>());
         });
     }
@@ -121,20 +121,20 @@ public class ServerTests
         await server.StartAsync();
         server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
 
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
-        ManualResetEventSlim disconnectionEvent = new(false);
+        SemaphoreSlim disconnectionEvent = new(0);
         server.OnClientDisconnected.AddObserver((e) =>
         {
             if (e.ConnectionId == connectionId)
             {
-                disconnectionEvent.Set();
+                disconnectionEvent.Release();
             }
         });
 
@@ -150,8 +150,7 @@ public class ServerTests
             // Expected: connection closed abruptly when observer threw.
         }
 
-        bool disconnectEventRaised = disconnectionEvent.Wait(TimeSpan.FromSeconds(2));
-        Assert.That(disconnectEventRaised, Is.True, "OnClientDisconnected should be raised after OperationCanceledException is caught and cleanup runs");
+        await disconnectionEvent.WaitForSignalAsync();
     }
 
     [Test]
@@ -274,7 +273,7 @@ public class ServerTests
         // StopAsync has stopped the listener by the time it returns its task, and then waits for the accept loop.
         Task stopTask = server.StopAsync();
         server.ReleaseAccept();
-        await stopTask.WaitAsync(TimeSpan.FromSeconds(30));
+        await stopTask.WaitAsync(TestSignal.Timeout);
     }
 
     [Test]
@@ -285,10 +284,10 @@ public class ServerTests
 
         // StopAsync() should not return until OnClientDisconnected has fired for every
         // active connection, requiring no additional Task.Delay or manual event waiting.
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         server.OnClientConnected.AddObserver((e) =>
         {
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         bool disconnectedEventFired = false;
@@ -299,7 +298,7 @@ public class ServerTests
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
 
         await server.StopAsync();
 
@@ -316,33 +315,26 @@ public class ServerTests
         // deterministically exercising the else branch in AcceptConnectionsAsync that
         // closes any socket accepted once isAcceptingConnections is false.
         Task stopTask;
-        ManualResetEventSlim connectionProcessed = new(false);
+        SemaphoreSlim connectionProcessed = new(0);
         server.OnSocketAccepted.AddObserver((e) =>
         {
             stopTask = server.StopAsync();
-            connectionProcessed.Set();
+            connectionProcessed.Release();
         });
         using TcpClient tcpClient = new();
         await tcpClient.ConnectAsync(IPAddress.Loopback, server.Port);
-        connectionProcessed.Wait(TimeSpan.FromSeconds(2));
+        await connectionProcessed.WaitForSignalAsync();
 
         NetworkStream stream = tcpClient.GetStream();
         byte[] buffer = new byte[1];
         int bytesRead = 0;
-        using CancellationTokenSource cancellationTokenSource = new(TimeSpan.FromSeconds(2));
         try
         {
-            bytesRead = await stream.ReadAsync(buffer.AsMemory(0, 1), cancellationTokenSource.Token);
+            bytesRead = await stream.ReadAsync(buffer.AsMemory(0, 1)).AsTask().WaitAsync(TestSignal.Timeout);
         }
         catch (IOException)
         {
             // socket.Close() sends a TCP RST; an IOException is an acceptable close signal.
-        }
-        catch (OperationCanceledException)
-        {
-            // ReadTimeout does not apply to ReadAsync; the CancellationToken above is the
-            // correct mechanism. A timeout here means the else branch in AcceptConnectionsAsync
-            // did not fire — this should not occur with the deterministic callback approach.
         }
 
         Assert.That(bytesRead, Is.Zero);
@@ -357,10 +349,10 @@ public class ServerTests
         // A client that connects and immediately closes the TCP connection causes
         // ReceiveDataInternal to return zero bytes. Before CQ-1 was fixed, this
         // triggered a spurious BadRequest response attempt on the closed socket.
-        ManualResetEventSlim disconnectedEvent = new(false);
+        SemaphoreSlim disconnectedEvent = new(0);
         server.OnClientDisconnected.AddObserver((e) =>
         {
-            disconnectedEvent.Set();
+            disconnectedEvent.Release();
         });
 
         bool dataSent = false;
@@ -373,10 +365,9 @@ public class ServerTests
         await tcpClient.ConnectAsync(IPAddress.Loopback, server.Port);
         tcpClient.Close();
 
-        bool disconnected = disconnectedEvent.Wait(TimeSpan.FromSeconds(2));
+        await disconnectedEvent.WaitForSignalAsync();
         Assert.Multiple(() =>
         {
-            Assert.That(disconnected, Is.True);
             Assert.That(dataSent, Is.False);
         });
     }
@@ -398,17 +389,17 @@ public class ServerTests
         await using Server server = new();
         await server.StartAsync();
 
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
 
         server.IgnoreCloseConnectionRequest(connectionId, true);
         Assert.Multiple(() =>
@@ -424,17 +415,17 @@ public class ServerTests
         await using Server server = new();
         await server.StartAsync();
 
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
 
         server.IgnoreCloseConnectionRequest(connectionId, true);
         server.IgnoreCloseConnectionRequest(connectionId, false);
@@ -449,24 +440,24 @@ public class ServerTests
         await server.StartAsync();
 
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(1024, 1024);
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
 
         Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
         await server.DisconnectAsync(connectionId);
-        await receiveTask;
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
         Assert.Multiple(() =>
         {
-            Assert.That(receiveTask.Result.MessageType, Is.EqualTo(WebSocketMessageType.Close));
+            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Close));
             Assert.That(socket.State, Is.EqualTo(WebSocketState.CloseReceived));
         });
     }
@@ -480,12 +471,12 @@ public class ServerTests
         // Verifies RFC 6455 §7.1.2: after the server initiates close (CloseSent state),
         // receiving the client's close acknowledgement must NOT trigger a second close frame.
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(1024, 1024);
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         int closeFramesSent = 0;
@@ -500,29 +491,28 @@ public class ServerTests
             }
         });
 
-        ManualResetEventSlim disconnectedEvent = new(false);
+        SemaphoreSlim disconnectedEvent = new(0);
         server.OnClientDisconnected.AddObserver((e) =>
         {
-            disconnectedEvent.Set();
+            disconnectedEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
 
         Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
         await server.DisconnectAsync(connectionId);
 
-        WebSocketReceiveResult result = await receiveTask;
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
         Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Close));
 
         // Complete the close handshake from the client side.
         await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Acknowledging close", CancellationToken.None);
 
-        bool disconnected = disconnectedEvent.Wait(TimeSpan.FromSeconds(1));
+        await disconnectedEvent.WaitForSignalAsync();
         Assert.Multiple(() =>
         {
-            Assert.That(disconnected, Is.True);
             Assert.That(socket.State, Is.EqualTo(WebSocketState.Closed));
             Assert.That(closeFramesSent, Is.EqualTo(1));
         });
@@ -552,15 +542,15 @@ public class ServerTests
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(1024, 1024);
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        string connectionId = await handshakeResponseSent.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        string connectionId = await handshakeResponseSent.Task.WaitAsync(TestSignal.Timeout);
 
         // DisconnectAsync reads the connection state before its first await, so the connection is
         // known to be Connecting when this call returns its task.
         Task disconnectTask = server.DisconnectAsync(connectionId);
         releaseHandshake.SetResult(true);
-        await disconnectTask.WaitAsync(TimeSpan.FromSeconds(1));
+        await disconnectTask.WaitAsync(TestSignal.Timeout);
 
-        WebSocketReceiveResult result = await socket.ReceiveAsync(buffer, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(1));
+        WebSocketReceiveResult result = await socket.ReceiveAsync(buffer, CancellationToken.None).WaitAsync(TestSignal.Timeout);
         Assert.Multiple(() =>
         {
             Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Close));
@@ -593,24 +583,23 @@ public class ServerTests
             Interlocked.Increment(ref dataSentAfterHandshakeResponse);
         });
 
-        ManualResetEventSlim disconnectedEvent = new(false);
+        SemaphoreSlim disconnectedEvent = new(0);
         server.OnClientDisconnected.AddObserver((e) =>
         {
-            disconnectedEvent.Set();
+            disconnectedEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        string connectionId = await handshakeResponseSent.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        string connectionId = await handshakeResponseSent.Task.WaitAsync(TestSignal.Timeout);
 
         Task disconnectTask = server.DisconnectAsync(connectionId);
         releaseHandshake.SetResult(true);
-        await disconnectTask.WaitAsync(TimeSpan.FromSeconds(1));
+        await disconnectTask.WaitAsync(TestSignal.Timeout);
 
-        bool disconnected = disconnectedEvent.Wait(TimeSpan.FromSeconds(1));
+        await disconnectedEvent.WaitForSignalAsync();
         Assert.Multiple(() =>
         {
-            Assert.That(disconnected, Is.True);
             Assert.That(dataSentAfterHandshakeResponse, Is.EqualTo(0));
         });
     }
@@ -628,7 +617,7 @@ public class ServerTests
         using ManualResetEventSlim requestWritten = new(false);
         server.OnClientConnected.AddObserver((e) =>
         {
-            requestWritten.Wait(TimeSpan.FromSeconds(2));
+            requestWritten.Wait(TestSignal.Timeout);
         });
 
         Task? disconnectTask = null;
@@ -658,7 +647,7 @@ public class ServerTests
         byte[] responseBuffer = new byte[1024];
         int totalRead = 0;
         int headerEnd = -1;
-        using CancellationTokenSource cancellationTokenSource = new(TimeSpan.FromSeconds(2));
+        using CancellationTokenSource cancellationTokenSource = new(TestSignal.Timeout);
         try
         {
             while (headerEnd < 0 || totalRead <= headerEnd + 4)
@@ -687,7 +676,7 @@ public class ServerTests
 
         // 0x88 is FIN + Close.
         Assert.That(responseBuffer[headerEnd + 4], Is.EqualTo(0x88));
-        await disconnectTask!.WaitAsync(TimeSpan.FromSeconds(1));
+        await disconnectTask!.WaitAsync(TestSignal.Timeout);
     }
 
     [Test]
@@ -696,33 +685,32 @@ public class ServerTests
         await using Server server = new();
         await server.StartAsync();
 
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
 
-        ManualResetEventSlim syncEvent = new(false);
+        SemaphoreSlim syncEvent = new(0);
         string? receivedData = null;
         string receivedDataConnectionId = string.Empty;
         server.OnDataReceived.AddObserver((e) =>
         {
             receivedDataConnectionId = e.ConnectionId;
             receivedData = e.Data;
-            syncEvent.Set();
+            syncEvent.Release();
         });
 
         await socket.SendAsync(Encoding.UTF8.GetBytes("Received from client"), WebSocketMessageType.Text, true, CancellationToken.None);
-        bool eventReceived = syncEvent.Wait(TimeSpan.FromSeconds(1));
+        await syncEvent.WaitForSignalAsync();
         Assert.Multiple(() =>
         {
-            Assert.That(eventReceived, Is.True);
             Assert.That(receivedDataConnectionId, Is.EqualTo(connectionId));
             Assert.That(receivedData, Is.Not.Null);
             Assert.That(receivedData, Is.EqualTo("Received from client"));
@@ -735,41 +723,37 @@ public class ServerTests
         await using Server server = new();
         await server.StartAsync();
 
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         using ClientWebSocket socket1 = new();
         await socket1.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         string connectionId1 = connectionId;
 
-        connectionEvent.Reset();
         using ClientWebSocket socket2 = new();
         await socket2.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         string connectionId2 = connectionId;
 
-        ManualResetEventSlim receivedDataEvent = new(false);
+        SemaphoreSlim receivedDataEvent = new(0);
         List<string> receivedData = new();
         server.OnDataReceived.AddObserver((e) =>
         {
             receivedData.Add($"{e.ConnectionId}: {e.Data}");
-            receivedDataEvent.Set();
+            receivedDataEvent.Release();
         });
 
         await socket1.SendAsync(Encoding.UTF8.GetBytes("Sent from client 1"), WebSocketMessageType.Text, true, CancellationToken.None);
-        bool isDataReceivedEventSet = receivedDataEvent.Wait(TimeSpan.FromSeconds(2));
-        Assert.That(isDataReceivedEventSet, Is.True);
+        await receivedDataEvent.WaitForSignalAsync();
 
-        receivedDataEvent.Reset();
         await socket2.SendAsync(Encoding.UTF8.GetBytes("Sent from client 2"), WebSocketMessageType.Text, true, CancellationToken.None);
-        isDataReceivedEventSet = receivedDataEvent.Wait(TimeSpan.FromSeconds(2));
-        Assert.That(isDataReceivedEventSet, Is.True);
+        await receivedDataEvent.WaitForSignalAsync();
         Assert.That(receivedData, Is.EquivalentTo(new List<string>() { $"{connectionId1}: Sent from client 1", $"{connectionId2}: Sent from client 2" }));
     }
 
@@ -780,7 +764,7 @@ public class ServerTests
         await server.StartAsync();
 
         int dataLength = 2 * server.BufferSize;
-        ManualResetEventSlim syncEvent = new(false);
+        SemaphoreSlim syncEvent = new(0);
         string? receivedData = null;
         string data = new('a', dataLength);
         using ClientWebSocket socket = new();
@@ -788,13 +772,12 @@ public class ServerTests
         server.OnDataReceived.AddObserver((e) =>
         {
             receivedData = e.Data;
-            syncEvent.Set();
+            syncEvent.Release();
         });
         await socket.SendAsync(Encoding.UTF8.GetBytes(data), WebSocketMessageType.Text, true, CancellationToken.None);
-        bool eventReceived = syncEvent.Wait(TimeSpan.FromSeconds(15));
+        await syncEvent.WaitForSignalAsync();
         Assert.Multiple(() =>
         {
-            Assert.That(eventReceived, Is.True);
             Assert.That(receivedData, Is.EqualTo(data));
         });
     }
@@ -808,7 +791,7 @@ public class ServerTests
         // 40,000 bytes falls in the two-byte WebSocket length range (126–65535) and
         // above the signed-short boundary (32767), exercising the unsigned 16-bit path.
         int dataLength = 40000;
-        ManualResetEventSlim syncEvent = new(false);
+        SemaphoreSlim syncEvent = new(0);
         string? receivedData = null;
         string data = new('a', dataLength);
         using ClientWebSocket socket = new();
@@ -816,13 +799,12 @@ public class ServerTests
         server.OnDataReceived.AddObserver((e) =>
         {
             receivedData = e.Data;
-            syncEvent.Set();
+            syncEvent.Release();
         });
         await socket.SendAsync(Encoding.UTF8.GetBytes(data), WebSocketMessageType.Text, true, CancellationToken.None);
-        bool eventReceived = syncEvent.Wait(TimeSpan.FromSeconds(15));
+        await syncEvent.WaitForSignalAsync();
         Assert.Multiple(() =>
         {
-            Assert.That(eventReceived, Is.True);
             Assert.That(receivedData, Is.EqualTo(data));
         });
     }
@@ -834,7 +816,7 @@ public class ServerTests
         await server.StartAsync();
 
         int dataLength = 70000;
-        ManualResetEventSlim syncEvent = new(false);
+        SemaphoreSlim syncEvent = new(0);
         string? receivedData = null;
         string data = new('a', dataLength);
         using ClientWebSocket socket = new();
@@ -842,13 +824,12 @@ public class ServerTests
         server.OnDataReceived.AddObserver((e) =>
         {
             receivedData = e.Data;
-            syncEvent.Set();
+            syncEvent.Release();
         });
         await socket.SendAsync(Encoding.UTF8.GetBytes(data), WebSocketMessageType.Text, true, CancellationToken.None);
-        bool eventReceived = syncEvent.Wait(TimeSpan.FromSeconds(15));
+        await syncEvent.WaitForSignalAsync();
         Assert.Multiple(() =>
         {
-            Assert.That(eventReceived, Is.True);
             Assert.That(receivedData, Is.EqualTo(data));
         });
     }
@@ -860,22 +841,21 @@ public class ServerTests
         await server.StartAsync();
 
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(1024, 1024);
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
 
         await server.SendWebSocketDataAsync(connectionId, "Sent to client");
-        await receiveTask;
-        WebSocketReceiveResult result = receiveTask.Result;
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
         string receivedData = Encoding.UTF8.GetString(buffer.Array!, 0, result.Count);
 
         Assert.Multiple(() =>
@@ -893,22 +873,21 @@ public class ServerTests
         await server.StartAsync();
 
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(1024, 1024);
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
 
         await server.SendWebSocketDataAsync(connectionId, (string)null!);
-        await receiveTask;
-        WebSocketReceiveResult result = receiveTask.Result;
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
         string receivedData = Encoding.UTF8.GetString(buffer.Array!, 0, result.Count);
 
         Assert.Multiple(() =>
@@ -924,24 +903,23 @@ public class ServerTests
     {
         byte[] data = [0x00, 0x01, 0x02, 0xFF, 0xFE];
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(1024, 1024);
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         await using Server server = new();
         await server.StartAsync();
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
 
         await server.SendWebSocketDataAsync(connectionId, data);
-        await receiveTask;
-        WebSocketReceiveResult result = receiveTask.Result;
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
         byte[] receivedData = buffer.Array!.AsSpan(0, result.Count).ToArray();
 
         Assert.Multiple(() =>
@@ -956,24 +934,23 @@ public class ServerTests
     {
         byte[] data = [0x00, 0x01, 0x02, 0xFF, 0xFE];
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(1024, 1024);
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         await using Server server = new();
         await server.StartAsync();
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
 
         await server.SendWebSocketDataAsync(connectionId, (byte[])null!);
-        await receiveTask;
-        WebSocketReceiveResult result = receiveTask.Result;
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
         byte[] receivedData = buffer.Array!.AsSpan(0, result.Count).ToArray();
 
         Assert.Multiple(() =>
@@ -991,36 +968,34 @@ public class ServerTests
         await using Server server = new();
         await server.StartAsync();
 
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         ArraySegment<byte> buffer1 = WebSocket.CreateClientBuffer(1024, 1024);
         using ClientWebSocket socket1 = new();
         await socket1.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         string connectionId1 = connectionId;
         Task<WebSocketReceiveResult> receiveTask1 = Task.Run(() => socket1.ReceiveAsync(buffer1, CancellationToken.None));
 
-        connectionEvent.Reset();
 
         ArraySegment<byte> buffer2 = WebSocket.CreateClientBuffer(1024, 1024);
         using ClientWebSocket socket2 = new();
         await socket2.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         string connectionId2 = connectionId;
         Task<WebSocketReceiveResult> receiveTask2 = Task.Run(() => socket2.ReceiveAsync(buffer2, CancellationToken.None));
 
         await server.SendWebSocketDataAsync(connectionId1, data1);
         await server.SendWebSocketDataAsync(connectionId2, data2);
-        await Task.WhenAll(receiveTask1, receiveTask2);
-        WebSocketReceiveResult result1 = receiveTask1.Result;
+        WebSocketReceiveResult result1 = await receiveTask1.WaitAsync(TestSignal.Timeout);
         byte[] receivedData1 = buffer1.Array!.AsSpan(0, result1.Count).ToArray();
-        WebSocketReceiveResult result2 = receiveTask2.Result;
+        WebSocketReceiveResult result2 = await receiveTask2.WaitAsync(TestSignal.Timeout);
         byte[] receivedData2 = buffer2.Array!.AsSpan(0, result2.Count).ToArray();
 
         Assert.Multiple(() =>
@@ -1046,22 +1021,21 @@ public class ServerTests
         }
 
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(dataLength, dataLength);
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
 
         await server.SendWebSocketDataAsync(connectionId, data);
-        await receiveTask;
-        WebSocketReceiveResult result = receiveTask.Result;
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
         byte[] receivedData = buffer.Array!.AsSpan(0, result.Count).ToArray();
 
         Assert.Multiple(() =>
@@ -1085,21 +1059,21 @@ public class ServerTests
         }
 
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(dataLength, dataLength);
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
 
         await server.SendWebSocketDataAsync(connectionId, data);
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TimeSpan.FromSeconds(5));
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
         byte[] receivedData = buffer.Array!.AsSpan(0, result.Count).ToArray();
 
         Assert.Multiple(() =>
@@ -1123,21 +1097,21 @@ public class ServerTests
         }
 
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(dataLength, dataLength);
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
 
         await server.SendWebSocketDataAsync(connectionId, data);
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TimeSpan.FromSeconds(5));
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
         byte[] receivedData = buffer.Array!.AsSpan(0, result.Count).ToArray();
 
         Assert.Multiple(() =>
@@ -1153,36 +1127,34 @@ public class ServerTests
         await using Server server = new();
         await server.StartAsync();
 
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         ArraySegment<byte> buffer1 = WebSocket.CreateClientBuffer(1024, 1024);
         using ClientWebSocket socket1 = new();
         await socket1.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         string connectionId1 = connectionId;
         Task<WebSocketReceiveResult> receiveTask1 = Task.Run(() => socket1.ReceiveAsync(buffer1, CancellationToken.None));
 
-        connectionEvent.Reset();
 
         ArraySegment<byte> buffer2 = WebSocket.CreateClientBuffer(1024, 1024);
         using ClientWebSocket socket2 = new();
         await socket2.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         string connectionId2 = connectionId;
         Task<WebSocketReceiveResult> receiveTask2 = Task.Run(() => socket2.ReceiveAsync(buffer2, CancellationToken.None));
 
         await server.SendWebSocketDataAsync(connectionId1, "Sent to client 1");
         await server.SendWebSocketDataAsync(connectionId2, "Sent to client 2");
-        await Task.WhenAll(receiveTask1, receiveTask2);
-        WebSocketReceiveResult result1 = receiveTask1.Result;
+        WebSocketReceiveResult result1 = await receiveTask1.WaitAsync(TestSignal.Timeout);
         string receivedData1 = Encoding.UTF8.GetString(buffer1.Array!, 0, result1.Count);
-        WebSocketReceiveResult result2 = receiveTask2.Result;
+        WebSocketReceiveResult result2 = await receiveTask2.WaitAsync(TestSignal.Timeout);
         string receivedData2 = Encoding.UTF8.GetString(buffer2.Array!, 0, result2.Count);
 
         Assert.Multiple(() =>
@@ -1204,23 +1176,22 @@ public class ServerTests
 
         int dataLength = 2 * server.BufferSize;
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(dataLength, dataLength);
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
 
         string data = new('a', dataLength);
         await server.SendWebSocketDataAsync(connectionId, data);
-        await receiveTask;
-        WebSocketReceiveResult result = receiveTask.Result;
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
         string receivedData = Encoding.UTF8.GetString(buffer.Array!, 0, result.Count);
 
         Assert.Multiple(() =>
@@ -1241,22 +1212,22 @@ public class ServerTests
         // above the signed-short boundary (32767), exercising the unsigned 16-bit path.
         int dataLength = 40000;
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(dataLength, dataLength);
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
 
         string data = new('a', dataLength);
         await server.SendWebSocketDataAsync(connectionId, data);
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TimeSpan.FromSeconds(5));
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
         string receivedData = Encoding.UTF8.GetString(buffer.Array!, 0, result.Count);
 
         Assert.Multiple(() =>
@@ -1277,22 +1248,22 @@ public class ServerTests
         // synchronously. This number may need to change if the values require it.
         int dataLength = 1048576;
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(dataLength, dataLength);
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
         Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
 
         string data = new('a', dataLength);
         await server.SendWebSocketDataAsync(connectionId, data);
-        WebSocketReceiveResult result = await receiveTask.WaitAsync(TimeSpan.FromSeconds(5));
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
         string receivedData = Encoding.UTF8.GetString(buffer.Array!, 0, result.Count);
 
         Assert.Multiple(() =>
@@ -1340,11 +1311,11 @@ public class ServerTests
         {
             "Client connected",
         };
-        ManualResetEvent syncEvent = new(false);
+        SemaphoreSlim syncEvent = new(0);
         server.OnDataSent.AddObserver((e) =>
         {
             expectedLog.Add($"SEND {e.ByteCount} bytes");
-            syncEvent.Set();
+            syncEvent.Release();
         });
         server.OnDataReceived.AddObserver((e) =>
         {
@@ -1353,8 +1324,7 @@ public class ServerTests
         server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
         using HttpClient client = new();
         HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/");
-        bool eventRaised = syncEvent.WaitOne(TimeSpan.FromMilliseconds(200));
-        Assert.That(eventRaised, Is.True);
+        await syncEvent.WaitForSignalAsync();
         string responseContent = await responseMessage.Content.ReadAsStringAsync();
         Assert.That(server.Log, Is.EquivalentTo(expectedLog));
     }
@@ -1369,11 +1339,11 @@ public class ServerTests
         {
             "Client connected",
         };
-        ManualResetEvent syncEvent = new(false);
+        SemaphoreSlim syncEvent = new(0);
         server.OnDataSent.AddObserver((e) =>
         {
             expectedLog.Add($"SEND {e.ByteCount} bytes");
-            syncEvent.Set();
+            syncEvent.Release();
         });
         server.OnDataReceived.AddObserver((e) =>
         {
@@ -1382,8 +1352,7 @@ public class ServerTests
         server.RegisterHandler("/", HttpRequestMethod.Post, new WebResourceRequestHandler("hello world"));
         using HttpClient client = new();
         HttpResponseMessage responseMessage = await client.PostAsync($"http://localhost:{server.Port}/", null);
-        bool eventRaised = syncEvent.WaitOne(TimeSpan.FromMilliseconds(200));
-        Assert.That(eventRaised, Is.True);
+        await syncEvent.WaitForSignalAsync();
         string responseContent = await responseMessage.Content.ReadAsStringAsync();
         Assert.That(responseContent, Is.EqualTo("hello world"));
         Assert.That(server.Log, Is.EquivalentTo(expectedLog));
@@ -1400,21 +1369,21 @@ public class ServerTests
         // counts are captured alongside the subsequent WebSocket frame byte counts.
         List<string> expectedLog = ["Client connected"];
 
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
-        ManualResetEventSlim dataReceivedEvent = new(false);
+        SemaphoreSlim dataReceivedEvent = new(0);
         string? receivedData = null;
         server.OnDataReceived.AddObserver((e) =>
         {
             expectedLog.Add($"RECV {e.ByteCount} bytes");
             receivedData = e.Data;
-            dataReceivedEvent.Set();
+            dataReceivedEvent.Release();
         });
         server.OnDataSent.AddObserver((e) =>
         {
@@ -1423,22 +1392,19 @@ public class ServerTests
 
         using ClientWebSocket socket = new();
         await socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
 
-        // ConnectAsync only returns after the client receives the 101 response, so the
-        // handshake RECV and SEND have already fired. Reset the event to wait for the
-        // WebSocket text frame receive.
-        dataReceivedEvent.Reset();
+        // Consume the signal for the handshake request, so that the next one is for the
+        // WebSocket text frame.
+        await dataReceivedEvent.WaitForSignalAsync();
 
         ArraySegment<byte> buffer = WebSocket.CreateClientBuffer(1024, 1024);
         Task<WebSocketReceiveResult> receiveTask = Task.Run(() => socket.ReceiveAsync(buffer, CancellationToken.None));
 
         await socket.SendAsync(Encoding.UTF8.GetBytes("Received from client"), WebSocketMessageType.Text, true, CancellationToken.None);
-        bool eventReceived = dataReceivedEvent.Wait(TimeSpan.FromSeconds(3));
-        Assert.That(eventReceived, Is.True);
+        await dataReceivedEvent.WaitForSignalAsync();
         await server.SendWebSocketDataAsync(connectionId, "Sent to client");
-        await receiveTask;
-        WebSocketReceiveResult result = receiveTask.Result;
+        WebSocketReceiveResult result = await receiveTask.WaitAsync(TestSignal.Timeout);
         string sentData = Encoding.UTF8.GetString(buffer.Array!, 0, result.Count);
         Assert.That(receivedData, Is.EqualTo("Received from client"));
         Assert.That(sentData, Is.EqualTo("Sent to client"));
@@ -1525,23 +1491,33 @@ public class ServerTests
     [Test]
     public async Task TestServerStartsOnSpecificPort()
     {
-        // Find an available port by briefly binding to port 0, then release it
-        // before creating the Server so the port number is known in advance.
-        // This is a slight race condition in theory, but in the context of
-        // running tests in a controlled environment, it's unlikely to cause
-        // issues and allows deterministic testing of starting a Server on a
-        // specific port.
-        int specificPort;
-        using (TcpListener portFinder = new(IPAddress.Loopback, 0))
+        // Find an available port by briefly binding to port 0, then release it before creating the
+        // Server so the port number is known in advance. Another process can take the port in between,
+        // which says nothing about the Server, so try again with another port when that happens.
+        const int maxAttempts = 10;
+        for (int attempt = 1; ; attempt++)
         {
-            portFinder.Start();
-            specificPort = ((IPEndPoint)portFinder.LocalEndpoint).Port;
-            portFinder.Stop();
-        }
+            int specificPort;
+            using (TcpListener portFinder = new(IPAddress.Loopback, 0))
+            {
+                portFinder.Start();
+                specificPort = ((IPEndPoint)portFinder.LocalEndpoint).Port;
+                portFinder.Stop();
+            }
 
-        await using Server server = new(specificPort);
-        await server.StartAsync();
-        Assert.That(server.Port, Is.EqualTo(specificPort));
+            await using Server server = new(specificPort);
+            try
+            {
+                await server.StartAsync();
+            }
+            catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse && attempt < maxAttempts)
+            {
+                continue;
+            }
+
+            Assert.That(server.Port, Is.EqualTo(specificPort));
+            break;
+        }
     }
 
     [Test]
@@ -1550,22 +1526,21 @@ public class ServerTests
         await using Server server = new();
         await server.StartAsync();
 
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         server.OnClientConnected.AddObserver((e) =>
         {
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
-        ManualResetEventSlim disconnectionEvent = new(false);
+        SemaphoreSlim disconnectionEvent = new(0);
         server.OnClientDisconnected.AddObserver((e) =>
         {
-            disconnectionEvent.Set();
+            disconnectionEvent.Release();
         });
 
         using Socket socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         await socket.ConnectAsync(IPAddress.Loopback, server.Port);
-        bool connected = connectionEvent.Wait(TimeSpan.FromSeconds(1));
-        Assert.That(connected, Is.True);
+        await connectionEvent.WaitForSignalAsync();
 
         // LingerOption(true, 0) causes Close() to send a TCP RST instead of the normal
         // FIN/FIN-ACK sequence. This causes the server's ReadAsync to throw IOException
@@ -1573,58 +1548,57 @@ public class ServerTests
         socket.LingerState = new LingerOption(true, 0);
         socket.Close();
 
-        bool disconnected = disconnectionEvent.Wait(TimeSpan.FromSeconds(1));
-        Assert.That(disconnected, Is.True);
+        await disconnectionEvent.WaitForSignalAsync();
     }
 
     [Test]
     public async Task TestServerHandlesHttpRequestWithBodyArrivingInMultipleReads()
     {
-        await using Server server = new();
+        await using ReadTrackingTestServer server = new();
         await server.StartAsync();
         server.RegisterHandler("/", HttpRequestMethod.Post, new WebResourceRequestHandler("ok"));
 
-        ManualResetEventSlim syncEvent = new(false);
+        TaskCompletionSource<string> receivedData = new(TaskCreationOptions.RunContinuationsAsynchronously);
         server.OnDataReceived.AddObserver((e) =>
         {
-            syncEvent.Set();
+            receivedData.TrySetResult(e.Data);
         });
 
-        // TcpClient with NoDelay disables Nagle so each WriteAsync becomes its own
-        // TCP segment, guaranteeing the server sees two separate reads.
-        using TcpClient client = new()
-        {
-            NoDelay = true,
-        };
+        using TcpClient client = new() { NoDelay = true };
         await client.ConnectAsync(IPAddress.Loopback, server.Port);
         NetworkStream stream = client.GetStream();
 
         // Send headers only. Content-Length declares a 5-byte body that is not yet sent.
-        // TryGetCompleteMessageLength (lines 317-320) returns false here.
+        // Once the server reads again, it has found the message to be incomplete.
         byte[] headers = Encoding.UTF8.GetBytes("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\n");
         await stream.WriteAsync(headers.AsMemory());
         await stream.FlushAsync();
-        await Task.Delay(50);
+        await server.WaitForReadAfterAsync(headers.Length);
+        Assert.That(receivedData.Task.IsCompleted, Is.False);
 
         // Send the body. TryGetCompleteMessageLength now returns true and the message is processed.
         byte[] body = Encoding.UTF8.GetBytes("hello");
         await stream.WriteAsync(body.AsMemory());
         await stream.FlushAsync();
 
-        bool eventRaised = syncEvent.Wait(TimeSpan.FromSeconds(1));
-        Assert.That(eventRaised, Is.True);
+        string data = await receivedData.Task.WaitAsync(TestSignal.Timeout);
+        Assert.That(data, Does.EndWith("hello"));
     }
 
     [Test]
     public async Task TestServerHandlesWebSocketFrameArrivingInMultipleReads()
     {
-        await using Server server = new();
+        await using ReadTrackingTestServer server = new();
         await server.StartAsync();
 
-        ManualResetEventSlim syncEvent = new(false);
+        TaskCompletionSource<string> receivedData = new(TaskCreationOptions.RunContinuationsAsynchronously);
         server.OnDataReceived.AddObserver((e) =>
         {
-            syncEvent.Set();
+            // The handshake request is also received data.
+            if (!e.Data.StartsWith("GET ", StringComparison.Ordinal))
+            {
+                receivedData.TrySetResult(e.Data);
+            }
         });
 
         using TcpClient client = new() { NoDelay = true };
@@ -1665,18 +1639,19 @@ public class ServerTests
             frame[6 + i] = (byte)(payload[i] ^ maskKey[i % 4]);
         }
 
-        // Send only the 2-byte frame header. pending.Count (2) < keyOffset (2) + 4 = 6,
-        // so TryGetCompleteMessageLength (lines 342-344) returns false here.
+        // Send only the first 2 bytes of the frame. Once the server reads again, it has found
+        // the frame to be incomplete.
         await stream.WriteAsync(frame.AsMemory(0, 2));
         await stream.FlushAsync();
-        await Task.Delay(50);
+        await server.WaitForReadAfterAsync(upgradeRequest.Length + 2);
+        Assert.That(receivedData.Task.IsCompleted, Is.False);
 
         // Send the rest of the frame. TryGetCompleteMessageLength now returns true.
         await stream.WriteAsync(frame.AsMemory(2, frame.Length - 2));
         await stream.FlushAsync();
 
-        bool eventRaised = syncEvent.Wait(TimeSpan.FromSeconds(1));
-        Assert.That(eventRaised, Is.True);
+        string data = await receivedData.Task.WaitAsync(TestSignal.Timeout);
+        Assert.That(data, Is.EqualTo("hello"));
     }
 
     [Test]
@@ -1710,32 +1685,31 @@ public class ServerTests
         server.Certificate = certificate;
         await server.StartAsync();
 
-        ManualResetEventSlim connectionEvent = new(false);
+        SemaphoreSlim connectionEvent = new(0);
         string connectionId = string.Empty;
         server.OnClientConnected.AddObserver((e) =>
         {
             connectionId = e.ConnectionId;
-            connectionEvent.Set();
+            connectionEvent.Release();
         });
 
         using ClientWebSocket socket = new();
         socket.Options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
         await socket.ConnectAsync(new Uri($"wss://localhost:{server.Port}"), CancellationToken.None);
-        connectionEvent.Wait(TimeSpan.FromSeconds(1));
+        await connectionEvent.WaitForSignalAsync();
 
-        ManualResetEventSlim dataReceivedEvent = new(false);
+        SemaphoreSlim dataReceivedEvent = new(0);
         string? receivedData = null;
         server.OnDataReceived.AddObserver((e) =>
         {
             receivedData = e.Data;
-            dataReceivedEvent.Set();
+            dataReceivedEvent.Release();
         });
 
         await socket.SendAsync(Encoding.UTF8.GetBytes("hello over SSL"), WebSocketMessageType.Text, true, CancellationToken.None);
-        bool eventReceived = dataReceivedEvent.Wait(TimeSpan.FromSeconds(2));
+        await dataReceivedEvent.WaitForSignalAsync();
         Assert.Multiple(() =>
         {
-            Assert.That(eventReceived, Is.True);
             Assert.That(receivedData, Is.EqualTo("hello over SSL"));
         });
     }
@@ -1762,18 +1736,17 @@ public class ServerTests
         // Waiting for ReadAsync to return is a deterministic signal that the catch
         // block in UpgradeSslStreamAsync ran and the connection was cleaned up.
         byte[] buffer = new byte[1];
-        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(5));
+        int bytesRead = 0;
         try
         {
-            int bytesRead = await stream.ReadAsync(buffer.AsMemory(0, 1), cts.Token);
-            Assert.That(bytesRead, Is.Zero);
+            bytesRead = await stream.ReadAsync(buffer.AsMemory(0, 1)).AsTask().WaitAsync(TestSignal.Timeout);
         }
-        catch (IOException) { }
-        catch (OperationCanceledException)
+        catch (IOException)
         {
-            Assert.Fail("Server did not close the SSL connection within the timeout.");
+            // Closing the connection with unread data sends a TCP RST, which is an acceptable close signal.
         }
 
+        Assert.That(bytesRead, Is.Zero);
         Assert.That(async () => await server.StopAsync(), Throws.Nothing);
     }
 
@@ -1784,19 +1757,15 @@ public class ServerTests
         // UpgradeSslStreamAsync, deterministically covering the
         // catch (AuthenticationException) branch in AcceptConnectionsAsync.
         X509Certificate2 certificate = CreateTestCertificate();
-        await using SslAuthExceptionTestServer server = new();
+        await using SslFailureTestServer server = new(new AuthenticationException("Simulated SSL authentication failure"));
         server.Certificate = certificate;
         await server.StartAsync();
-
-        ManualResetEventSlim socketAcceptedEvent = new(false);
-        server.OnSocketAccepted.AddObserver((_) => socketAcceptedEvent.Set());
 
         using TcpClient tcpClient = new();
         await tcpClient.ConnectAsync(IPAddress.Loopback, server.Port);
 
-        bool socketAccepted = socketAcceptedEvent.Wait(TimeSpan.FromSeconds(2));
-        Assert.That(socketAccepted, Is.True);
-        await Task.Delay(200);
+        // The server accepts again only once it has handled the failure.
+        await server.HandshakeFailureHandled.WaitAsync(TestSignal.Timeout);
         Assert.That(async () => await server.StopAsync(), Throws.Nothing);
     }
 
@@ -1806,20 +1775,86 @@ public class ServerTests
         // Uses a subclass that throws IOException directly from UpgradeSslStreamAsync,
         // deterministically covering the catch (IOException) branch in AcceptConnectionsAsync.
         X509Certificate2 certificate = CreateTestCertificate();
-        await using SslIoExceptionTestServer server = new();
+        await using SslFailureTestServer server = new(new IOException("Simulated I/O failure during SSL handshake"));
         server.Certificate = certificate;
         await server.StartAsync();
-
-        ManualResetEventSlim socketAcceptedEvent = new(false);
-        server.OnSocketAccepted.AddObserver((_) => socketAcceptedEvent.Set());
 
         using TcpClient tcpClient = new();
         await tcpClient.ConnectAsync(IPAddress.Loopback, server.Port);
 
-        bool socketAccepted = socketAcceptedEvent.Wait(TimeSpan.FromSeconds(2));
-        Assert.That(socketAccepted, Is.True);
-        await Task.Delay(200);
+        // The server accepts again only once it has handled the failure.
+        await server.HandshakeFailureHandled.WaitAsync(TestSignal.Timeout);
         Assert.That(async () => await server.StopAsync(), Throws.Nothing);
+    }
+
+    [Test]
+    public async Task TestServerRaisesDisconnectedEventWhenDisconnectedWhileCompletingResponse()
+    {
+        // Holding the notification that the response was sent keeps the receive loop from starting its
+        // next read until the connection has been disconnected and its stream closed.
+        await using Server server = new();
+        await server.StartAsync();
+        server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
+
+        TaskCompletionSource<string> responseSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> releaseResponse = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.OnDataSent.AddObserver(async (e) =>
+        {
+            responseSent.SetResult(e.ConnectionId);
+            await releaseResponse.Task;
+        });
+
+        SemaphoreSlim disconnectedEvent = new(0);
+        server.OnClientDisconnected.AddObserver((e) =>
+        {
+            disconnectedEvent.Release();
+        });
+
+        using HttpClient client = new();
+        using HttpResponseMessage responseMessage = await client.GetAsync($"http://localhost:{server.Port}/");
+        string connectionId = await responseSent.Task.WaitAsync(TestSignal.Timeout);
+
+        // DisconnectAsync closes the stream before its first await.
+        Task disconnectTask = server.DisconnectAsync(connectionId);
+        releaseResponse.SetResult(true);
+        await disconnectTask.WaitAsync(TestSignal.Timeout);
+        await disconnectedEvent.WaitForSignalAsync();
+    }
+
+    [Test]
+    public async Task TestServerLogsClientConnectionBeforeProcessingData()
+    {
+        // Blocking the client-connected notification until the request is written makes the receive loop
+        // process the whole request before control returns to the accept loop.
+        await using Server server = new();
+        await server.StartAsync();
+        server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
+
+        using ManualResetEventSlim requestWritten = new(false);
+        server.OnClientConnected.AddObserver((e) =>
+        {
+            requestWritten.Wait(TestSignal.Timeout);
+        });
+
+        IReadOnlyList<string> logWhenDataSent = [];
+        SemaphoreSlim dataSentEvent = new(0);
+        server.OnDataSent.AddObserver((e) =>
+        {
+            logWhenDataSent = server.Log;
+            dataSentEvent.Release();
+        });
+
+        using TcpClient client = new() { NoDelay = true };
+        await client.ConnectAsync(IPAddress.Loopback, server.Port);
+        byte[] request = Encoding.UTF8.GetBytes("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        await client.GetStream().WriteAsync(request.AsMemory());
+        requestWritten.Set();
+        await dataSentEvent.WaitForSignalAsync();
+
+        Assert.That(logWhenDataSent, Has.Count.EqualTo(3));
+        Assert.That(logWhenDataSent[0], Is.EqualTo("Client connected"));
+        Assert.That(logWhenDataSent[1], Does.StartWith("RECV"));
+        Assert.That(logWhenDataSent[2], Does.StartWith("SEND"));
     }
 
     private static X509Certificate2 CreateTestCertificate()
@@ -1834,21 +1869,138 @@ public class ServerTests
         return X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pfx), password: null);
     }
 
-    private class SslAuthExceptionTestServer : Server
+    /// <summary>
+    /// Fails the SSL handshake of every connection, and reports when the accept loop has handled a failure.
+    /// </summary>
+    private class SslFailureTestServer(Exception handshakeException) : Server
     {
+        private readonly TaskCompletionSource handshakeFailureHandled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int failedHandshakeCount = 0;
+
+        public Task HandshakeFailureHandled => this.handshakeFailureHandled.Task;
+
+        protected override Task<Socket> AcceptSocketAsync()
+        {
+            if (this.failedHandshakeCount > 0)
+            {
+                this.handshakeFailureHandled.TrySetResult();
+            }
+
+            return base.AcceptSocketAsync();
+        }
+
         protected override Task<Stream> UpgradeSslStreamAsync(Stream innerStream, X509Certificate2 certificate)
         {
+            this.failedHandshakeCount++;
             innerStream.Dispose();
-            throw new AuthenticationException("Simulated SSL authentication failure");
+            throw handshakeException;
         }
     }
 
-    private class SslIoExceptionTestServer : Server
+    /// <summary>
+    /// Reports how much of the data sent by its one client the server has read and processed. It substitutes
+    /// its own stream at the point where the server would secure the connection, leaving the data unencrypted.
+    /// </summary>
+    private class ReadTrackingTestServer : Server
     {
+        private readonly TaskCompletionSource<ReadTrackingStream> streamCreated = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ReadTrackingTestServer()
+        {
+            this.Certificate = CreateTestCertificate();
+        }
+
+        /// <summary>
+        /// Waits until the server has processed the given number of bytes and asked for more.
+        /// </summary>
+        public async Task WaitForReadAfterAsync(int byteCount)
+        {
+            ReadTrackingStream stream = await this.streamCreated.Task.WaitAsync(TestSignal.Timeout);
+            await stream.WaitForReadAfterAsync(byteCount).WaitAsync(TestSignal.Timeout);
+        }
+
         protected override Task<Stream> UpgradeSslStreamAsync(Stream innerStream, X509Certificate2 certificate)
         {
-            innerStream.Dispose();
-            throw new IOException("Simulated I/O failure during SSL handshake");
+            ReadTrackingStream stream = new(innerStream);
+            this.streamCreated.SetResult(stream);
+            return Task.FromResult<Stream>(stream);
+        }
+    }
+
+    private class ReadTrackingStream(Stream innerStream) : Stream
+    {
+        private readonly object waitLock = new();
+        private readonly List<(int ByteCount, TaskCompletionSource Reached)> waits = [];
+        private int processedByteCount = 0;
+        private int totalBytesRead = 0;
+
+        public override bool CanRead => innerStream.CanRead;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => innerStream.CanWrite;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public Task WaitForReadAfterAsync(int byteCount)
+        {
+            lock (this.waitLock)
+            {
+                if (this.processedByteCount >= byteCount)
+                {
+                    return Task.CompletedTask;
+                }
+
+                TaskCompletionSource reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                this.waits.Add((byteCount, reached));
+                return reached.Task;
+            }
+        }
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            // Asking for more data means that everything read so far has been processed.
+            lock (this.waitLock)
+            {
+                this.processedByteCount = this.totalBytesRead;
+                foreach ((int byteCount, TaskCompletionSource reached) in this.waits)
+                {
+                    if (this.processedByteCount >= byteCount)
+                    {
+                        reached.TrySetResult();
+                    }
+                }
+            }
+
+            int bytesRead = await innerStream.ReadAsync(buffer.AsMemory(offset, count), cancellationToken);
+            this.totalBytesRead += bytesRead;
+            return bytesRead;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => innerStream.WriteAsync(buffer, offset, count, cancellationToken);
+
+        public override void Write(byte[] buffer, int offset, int count) => innerStream.Write(buffer, offset, count);
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => innerStream.FlushAsync(cancellationToken);
+
+        public override void Flush() => innerStream.Flush();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                innerStream.Dispose();
+            }
+
+            base.Dispose(disposing);
         }
     }
 

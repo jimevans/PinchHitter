@@ -20,7 +20,7 @@ public class HttpRequestProcessorTests
     [Test]
     public async Task TestProcessingRequestRaisesRequestHandlingEvent()
     {
-        ManualResetEventSlim syncEvent = new(false);
+        bool eventRaised = false;
         HttpRequestHandler handler = new WebResourceRequestHandler("Hello world");
         handler.OnRequestHandling.AddObserver((e) => {
             Assert.Multiple(() =>
@@ -34,21 +34,20 @@ public class HttpRequestProcessorTests
                 Assert.That(e.Headers, Contains.Key("Host"));
                 Assert.That(e.Body, Is.Empty);
             });
-            syncEvent.Set();
+            eventRaised = true;
         });
 
         HttpRequestProcessor processor = new();
         processor.RegisterHandler("/", handler);
         _ = HttpRequest.TryParse("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n", out HttpRequest request);
         HttpResponse response = await processor.ProcessRequestAsync("connectionId", request);
-        bool eventRaised = syncEvent.Wait(TimeSpan.FromSeconds(1));
-        Assert.That(eventRaised, Is.EqualTo(true));
+        Assert.That(eventRaised, Is.True);
     }
 
     [Test]
     public async Task TestProcessingRequestRaisesRequestHandledEvent()
     {
-        ManualResetEventSlim syncEvent = new(false);
+        bool eventRaised = false;
         HttpRequestHandler handler = new WebResourceRequestHandler("Hello world");
         handler.OnRequestHandled.AddObserver((e) => {
             Assert.Multiple(() =>
@@ -66,15 +65,14 @@ public class HttpRequestProcessorTests
                 Assert.That(e.Headers, Contains.Key("Content-Length"));
                 Assert.That(e.Body, Is.EqualTo("Hello world"));
             });
-            syncEvent.Set();
+            eventRaised = true;
         });
 
         HttpRequestProcessor processor = new();
         processor.RegisterHandler("/", handler);
         _ = HttpRequest.TryParse("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n", out HttpRequest request);
         HttpResponse response = await processor.ProcessRequestAsync("connectionId", request);
-        bool eventRaised = syncEvent.Wait(TimeSpan.FromSeconds(1));
-        Assert.That(eventRaised, Is.EqualTo(true));
+        Assert.That(eventRaised, Is.True);
     }
 
     [Test]

@@ -551,8 +551,11 @@ public class Server : IAsyncDisposable
                     {
                         await this.OnClientConnectionStopped(e.ConnectionId).ConfigureAwait(false);
                     });
-                    await clientConnection.StartReceivingAsync().ConfigureAwait(false);
+
+                    // Log the connection before starting to receive, as the connection can begin
+                    // processing data, and logging it, before control returns here.
                     this.LogMessage("Client connected");
+                    await clientConnection.StartReceivingAsync().ConfigureAwait(false);
                 }
                 else
                 {
