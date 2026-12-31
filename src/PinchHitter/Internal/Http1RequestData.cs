@@ -53,7 +53,7 @@ internal sealed class Http1RequestData
         }
 
         int bodyStart = headEnd + HeadEnd.Length;
-        string[] lines = Encoding.UTF8.GetString([.. pending.GetRange(0, headEnd)]).Split([LineEnd], StringSplitOptions.None);
+        string[] lines = GetLines(pending, headEnd);
 
         // The transfer encoding takes precedence over any content length.
         string transferEncoding = string.Join(",", GetHeaderValues(lines, "Transfer-Encoding"));
@@ -73,6 +73,31 @@ internal sealed class Http1RequestData
 
         byte[] data = Take(pending, bodyStart + bodyLength);
         return new Http1RequestData(data, data, true);
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether the client is waiting to be told to send the body of the first
+    /// request in received data, when that request is incomplete.
+    /// </summary>
+    /// <param name="pending">The received data.</param>
+    /// <returns><see langword="true"/> if the client is waiting; otherwise, <see langword="false"/>.</returns>
+    internal static bool IsContinueExpected(List<byte> pending)
+    {
+        int headEnd = IndexOf(pending, HeadEnd, 0);
+        if (headEnd < 0)
+        {
+            return false;
+        }
+
+        // A client using HTTP/1.0 would take this to be the response to the request.
+        string[] lines = GetLines(pending, headEnd);
+        return lines[0].EndsWith("HTTP/1.1", StringComparison.Ordinal) &&
+            GetHeaderValues(lines, "Expect").Contains("100-continue", StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static string[] GetLines(List<byte> pending, int headEnd)
+    {
+        return Encoding.UTF8.GetString([.. pending.GetRange(0, headEnd)]).Split([LineEnd], StringSplitOptions.None);
     }
 
     private static Http1RequestData? TakeChunked(List<byte> pending, int bodyStart)

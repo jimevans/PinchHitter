@@ -302,6 +302,81 @@ public class ServerTests
         Assert.Equal("close", connectionHeader);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TestServerTellsWaitingClientToSendRequestBody(bool isHttp2)
+    {
+        await using Server server = new() { Protocols = HttpProtocols.Http1AndHttp2 };
+        await server.StartAsync();
+        ConcurrentQueue<string> bodies = [];
+        WebResourceRequestHandler handler = new("hello world");
+        handler.OnRequestHandling.AddObserver((e) => bodies.Enqueue(e.Body));
+        server.RegisterHandler("/", HttpRequestMethod.Post, handler);
+        ConcurrentQueue<string> sent = [];
+        server.OnDataSent.AddObserver((e) => sent.Enqueue(e.Data));
+
+        // By default, the client sends the body anyway after a time. This one waits until it is told to.
+        using SocketsHttpHandler clientHandler = new() { Expect100ContinueTimeout = Timeout.InfiniteTimeSpan };
+        using HttpClient client = new(clientHandler)
+        {
+            Timeout = TestSignal.Timeout,
+            DefaultRequestVersion = isHttp2 ? HttpVersion.Version20 : HttpVersion.Version11,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+        client.DefaultRequestHeaders.ExpectContinue = true;
+
+        // The client must be told for each request, and not only for the first on a connection.
+        foreach (string body in new[] { "first", "second" })
+        {
+            using HttpResponseMessage response = await client.PostAsync($"http://localhost:{server.Port}/", new StringContent(body), TestContext.Current.CancellationToken);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        await server.StopAsync();
+        Assert.Equal(["first", "second"], bodies);
+        Assert.All(sent, data => Assert.Contains(" 200 OK\r\n", data));
+    }
+
+    [Theory]
+    [InlineData("HTTP/1.1", "Expect: 100-Continue", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n")]
+    [InlineData("HTTP/1.1", "Expect: other", "HTTP/1.1 200 OK\r\n")]
+    [InlineData("HTTP/1.1", "Accept: */*", "HTTP/1.1 200 OK\r\n")]
+    [InlineData("HTTP/1.0", "Expect: 100-continue", "HTTP/1.1 200 OK\r\n")]
+    public async Task TestServerSendsContinueOnceAndOnlyWhenExpected(string version, string header, string expectedStart)
+    {
+        await using ReadTrackingTestServer server = new();
+        await server.StartAsync();
+        server.RegisterHandler("/", HttpRequestMethod.Post, new WebResourceRequestHandler("hello world"));
+        using TcpClient client = new() { NoDelay = true };
+        await client.ConnectAsync("127.0.0.1", server.Port, TestContext.Current.CancellationToken);
+
+        // Each part is processed before the next is sent.
+        string head = $"POST / {version}\r\nHost: example.com\r\nContent-Length: 4\r\n{header}\r\n\r\n";
+        int sentLength = 0;
+        foreach (string part in new[] { head[..20], head[20..], "bo" })
+        {
+            await client.GetStream().WriteAsync(Encoding.UTF8.GetBytes(part), TestContext.Current.CancellationToken);
+            sentLength += part.Length;
+            await server.WaitForReadAfterAsync(sentLength);
+        }
+
+        string response = await ExchangeAsync(client, "dy", "hello world");
+        Assert.StartsWith(expectedStart, response);
+    }
+
+    [Fact]
+    public async Task TestServerDoesNotSendContinueWhenBodyIsAlreadyReceived()
+    {
+        await using Server server = new();
+        await server.StartAsync();
+        server.RegisterHandler("/", HttpRequestMethod.Post, new WebResourceRequestHandler("hello world"));
+        using TcpClient client = new();
+        await client.ConnectAsync("127.0.0.1", server.Port, TestContext.Current.CancellationToken);
+        string response = await ExchangeAsync(client, "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\nbody", "hello world");
+        Assert.StartsWith("HTTP/1.1 200 OK\r\n", response);
+    }
+
     [Fact]
     public async Task TestServerCanDecodeCharacterSplitBetweenChunks()
     {

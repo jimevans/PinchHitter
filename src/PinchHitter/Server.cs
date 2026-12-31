@@ -89,7 +89,8 @@ public class Server : IAsyncDisposable
     /// the response in the style of HTTP/1.1. This is not the data sent to the client, which is binary.
     /// Requests are processed concurrently, so observers can be called concurrently for a single connection.
     /// For WebSocket connections, the server answers pings from the client automatically, and does not raise
-    /// this event when it does.
+    /// this event when it does. The same applies to a <c>100 Continue</c> response, which the server sends to
+    /// a client that is waiting to send the body of a request.
     /// </remarks>
     public ServerObservableEvent<ServerDataSentEventArgs> OnDataSent => this.onServerDataSentEvent;
 
