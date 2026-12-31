@@ -31,4 +31,14 @@ public class WebResourceRequestHandlerTests
             () => Assert.Single(response.Headers["Date"]),
             () => Assert.Matches(@"^\w{3}, \d{2} \w{3} \d{4} \d{2}:\d{2}:\d{2} GMT$", response.Headers["Date"][0]));
     }
+
+    [Fact]
+    public async Task TestHandlerResponseContainsLibraryVersionInServerHeader()
+    {
+        _ = HttpRequest.TryParse("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n", out HttpRequest request);
+        WebResourceRequestHandler handler = new("content");
+        HttpResponse response = await handler.HandleRequestAsync("connectionId", request);
+        Version version = typeof(Server).Assembly.GetName().Version!;
+        Assert.Equal([$"PinchHitter/{version.Major}.{version.Minor}.{version.Build}"], response.Headers["Server"]);
+    }
 }
