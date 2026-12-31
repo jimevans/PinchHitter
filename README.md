@@ -197,16 +197,26 @@ await server.StopAsync();
 ```
 
 There are some differences to be aware of when using HTTP/2:
-* The server does not support negotiating the use of HTTP/2 over SSL/TLS. Browsers require this, so they will
-continue to use HTTP/1.1.
-* WebSocket connections use HTTP/1.1, so they are not available if `Protocols` is set to `HttpProtocols.Http2`.
+* Browsers only use HTTP/2 over SSL/TLS, so the `Certificate` property must also be set. This requires a test
+project that runs on a version of .NET listed in the [support policy](#support-policy). With the .NET Standard 2.0
+version of the library, including on .NET Framework, clients can only use HTTP/2 without SSL/TLS.
+* WebSocket connections use HTTP/1.1, so they are not available if `Protocols` is set to `HttpProtocols.Http2`. Use
+`HttpProtocols.Http1AndHttp2` for a page that opens a WebSocket connection to the server.
 * HTTP/2 is a binary protocol, so the `OnDataReceived` and `OnDataSent` events do not provide the data that was
 actually transferred. They are raised once for each request and response, with an equivalent in the style of HTTP/1.1.
 * The requests on a single connection are processed concurrently, so event observers can be called concurrently.
 
 ## Development
-The library is built to support .NETStandard 2.0. This should allow the widest usage of the library across
-the largest number of framework versions, including .NET Framework, .NET Core, and .NET 5 and higher.
+### Support Policy
+The library is built to support .NET Standard 2.0. This should allow the widest usage of the library across
+the largest number of framework versions, including .NET Framework, .NET Core, and .NET 5 and higher. The library
+also builds assemblies targeting each version of .NET that is in support under Microsoft's
+[.NET support policy](https://dotnet.microsoft.com/platform/support/policy/dotnet-core). At present, that includes
+.NET 10 (current LTS) and .NET 11 (current STS). Targets are added when Microsoft releases a new version of .NET, and
+removed when a version goes out of support.
+
+### Building and Testing
+Building the repository requires the .NET 11 SDK.
 
 To build the library, after cloning the repository, execute the following in a terminal window
 in the root of your clone:

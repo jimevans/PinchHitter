@@ -151,8 +151,9 @@ public class Server : IAsyncDisposable
     /// Defaults to <see cref="HttpProtocols.Http1"/>. Cannot be set once the server has started listening.
     /// </summary>
     /// <remarks>
-    /// Clients expect to negotiate the use of HTTP/2 while securing a connection, which this server does
-    /// not support. When <see cref="Certificate"/> is set, most clients can therefore only use HTTP/1.1.
+    /// When <see cref="Certificate"/> is set, clients negotiate the use of HTTP/2 while securing the connection.
+    /// The .NET Standard 2.0 version of this library does not support this, so most clients, including browsers,
+    /// can only use HTTP/1.1 over a secured connection to a server that uses it.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is not a valid combination of protocols.</exception>
     /// <exception cref="InvalidOperationException">Thrown when the server has started listening.</exception>
@@ -504,12 +505,30 @@ public class Server : IAsyncDisposable
     /// <param name="innerStream">The inner stream to wrap.</param>
     /// <param name="certificate">The certificate to use for server authentication.</param>
     /// <returns>A task containing the authenticated SSL stream.</returns>
+    /// <remarks>
+    /// An override is responsible for negotiating the use of any protocol in <see cref="Protocols"/> other than HTTP/1.1.
+    /// </remarks>
     protected virtual async Task<Stream> UpgradeSslStreamAsync(Stream innerStream, X509Certificate2 certificate)
     {
         SslStream sslStream = new(innerStream, leaveInnerStreamOpen: false);
         try
         {
+#if NETSTANDARD2_0
+            // .NET Standard 2.0 does not support negotiating the protocol.
             await sslStream.AuthenticateAsServerAsync(certificate).ConfigureAwait(false);
+#else
+            SslServerAuthenticationOptions options = new()
+            {
+                ServerCertificate = certificate,
+                ApplicationProtocols = this.protocols switch
+                {
+                    HttpProtocols.Http1 => null,
+                    HttpProtocols.Http2 => [SslApplicationProtocol.Http2],
+                    _ => [SslApplicationProtocol.Http2, SslApplicationProtocol.Http11],
+                },
+            };
+            await sslStream.AuthenticateAsServerAsync(options).ConfigureAwait(false);
+#endif
         }
         catch
         {
