@@ -7,6 +7,7 @@ namespace PinchHitter;
 
 using System.Net;
 using System.Threading.Tasks;
+using PinchHitter.Internal;
 
 /// <summary>
 /// Handles an HTTP request.
@@ -57,7 +58,10 @@ public abstract class HttpRequestHandler
     {
         await this.onRequestHandlingEvent.NotifyObserversAsync(new RequestHandlingEventArgs(connectionId, request)).ConfigureAwait(false);
         HttpResponse response = await this.ProcessRequestAsync(request).ConfigureAwait(false);
-        await this.onRequestHandledEvent.NotifyObserversAsync(new RequestHandledEventArgs(connectionId, response)).ConfigureAwait(false);
+
+        // The version of the response applies only to HTTP/1.1, where it is part of what is sent.
+        string httpVersion = request.HttpVersion == Http2MessageConverter.HttpVersion ? request.HttpVersion : response.HttpVersion;
+        await this.onRequestHandledEvent.NotifyObserversAsync(new RequestHandledEventArgs(connectionId, response, httpVersion)).ConfigureAwait(false);
         return response;
     }
 

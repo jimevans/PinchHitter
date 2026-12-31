@@ -35,6 +35,7 @@ public class Server : IAsyncDisposable
     private CancellationTokenSource? acceptConnectionsCancellationTokenSource;
     private int port = 0;
     private int bufferSize = 1024;
+    private HttpProtocols protocols = HttpProtocols.Http1;
     private int isAcceptingConnectionsFlag = 0;
     private bool isDisposed = false;
 
@@ -70,11 +71,21 @@ public class Server : IAsyncDisposable
     /// <summary>
     /// Gets the event raised when data is received by the server.
     /// </summary>
+    /// <remarks>
+    /// For HTTP/2 connections, this event is raised once for each complete request, with data that represents
+    /// the request in the style of HTTP/1.1. This is not the data received from the client, which is binary.
+    /// Requests are processed concurrently, so observers can be called concurrently for a single connection.
+    /// </remarks>
     public ServerObservableEvent<ServerDataReceivedEventArgs> OnDataReceived => this.onServerDataReceivedEvent;
 
     /// <summary>
     /// Gets the event raised when data is sent by the server.
     /// </summary>
+    /// <remarks>
+    /// For HTTP/2 connections, this event is raised once for each complete response, with data that represents
+    /// the response in the style of HTTP/1.1. This is not the data sent to the client, which is binary.
+    /// Requests are processed concurrently, so observers can be called concurrently for a single connection.
+    /// </remarks>
     public ServerObservableEvent<ServerDataSentEventArgs> OnDataSent => this.onServerDataSentEvent;
 
     /// <summary>
@@ -134,6 +145,39 @@ public class Server : IAsyncDisposable
     /// <summary>
     /// Gets or sets a value indicating whether this server is accepting connections.
     /// </summary>
+    /// <summary>
+    /// Gets or sets the versions of the HTTP protocol that the server accepts from clients.
+    /// Defaults to <see cref="HttpProtocols.Http1"/>. Cannot be set once the server has started listening.
+    /// </summary>
+    /// <remarks>
+    /// Clients expect to negotiate the use of HTTP/2 while securing a connection, which this server does
+    /// not support. When <see cref="Certificate"/> is set, most clients can therefore only use HTTP/1.1.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is not a valid combination of protocols.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the server has started listening.</exception>
+    public HttpProtocols Protocols
+    {
+        get
+        {
+            return this.protocols;
+        }
+
+        set
+        {
+            if (this.IsAcceptingConnections)
+            {
+                throw new InvalidOperationException("Cannot set protocols once server has started listening for requests");
+            }
+
+            if (!Enum.IsDefined(typeof(HttpProtocols), value))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "Protocols must include HTTP/1.1, HTTP/2, or both");
+            }
+
+            this.protocols = value;
+        }
+    }
+
     private bool IsAcceptingConnections
     {
         get => Interlocked.CompareExchange(ref this.isAcceptingConnectionsFlag, 0, 0) == 1;
@@ -529,7 +573,7 @@ public class Server : IAsyncDisposable
                         }
                     }
 
-                    ClientConnection clientConnection = new(clientStream, this.httpProcessor, this.bufferSize);
+                    ClientConnection clientConnection = new(clientStream, this.httpProcessor, this.bufferSize, this.protocols);
                     this.activeConnections.TryAdd(clientConnection.ConnectionId, clientConnection);
                     clientConnection.OnDataReceived.AddObserver(async (e) =>
                     {
