@@ -31,7 +31,7 @@ jobs:
         --coverlet-include "[PinchHitter]*"
         --results-directory test/coverage --coverlet-file-prefix lcov
     - name: Upload code coverage
-      uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2
+      uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
       with:
         github-token: ${{ secrets.GITHUB_TOKEN }}
         files: test/coverage/lcov.*.info
