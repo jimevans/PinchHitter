@@ -14,6 +14,7 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading.Tasks;
+using PinchHitter.Internal;
 
 /// <summary>
 /// An abstract base class for a server listening on a port for TCP messages and able

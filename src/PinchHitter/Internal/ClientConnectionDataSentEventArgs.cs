@@ -3,7 +3,7 @@
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 // </copyright>
 
-namespace PinchHitter;
+namespace PinchHitter.Internal;
 
 /// <summary>
 /// Object containing event data for events raised when data is sent to a client connection to the PinchHitter server.
