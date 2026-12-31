@@ -3,12 +3,11 @@
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 // </copyright>
 
-namespace PinchHitter;
+namespace PinchHitter.Internal;
 
 using System.Net.WebSockets;
 using System.Text;
 using System.Threading.Tasks;
-using PinchHitter.Internal;
 
 /// <summary>
 /// Handles a client connection to the PinchHitter server.

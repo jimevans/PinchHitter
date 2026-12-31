@@ -3,7 +3,7 @@
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 // </copyright>
 
-namespace PinchHitter;
+namespace PinchHitter.Internal;
 
 /// <summary>
 /// Provides the raise side of a <see cref="ServerObservableEvent{T}"/> for use within the
