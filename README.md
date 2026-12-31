@@ -45,6 +45,21 @@ Console.WriteLine(responseContent);
 await server.StopAsync();
 ```
 
+### Responding to Different HTTP Methods
+Request handlers are registered for each HTTP method individually, so that a test controls exactly what the server
+responds to. A handler registered without specifying a method responds only to `GET`. A request that uses a method
+with no handler for its URL receives a `405 Method Not Allowed` response.
+
+This includes `HEAD`. Unlike many web servers, PinchHitter does not respond to `HEAD` requests just because there is a
+handler for `GET`. To respond to both, register the same handler for each. The server omits the body from the response
+to a `HEAD` request automatically.
+
+```csharp
+WebResourceRequestHandler handler = new("Hello");
+server.RegisterHandler("/hello", HttpRequestMethod.Get, handler);
+server.RegisterHandler("/hello", HttpRequestMethod.Head, handler);
+```
+
 ### Reading Request Bodies
 To check what a client sent, observe the `OnRequestHandling` event of a request handler. Its arguments provide the body
 of the request in two forms:

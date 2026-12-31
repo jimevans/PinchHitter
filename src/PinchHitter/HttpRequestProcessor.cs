@@ -60,6 +60,11 @@ public class HttpRequestProcessor
     /// </summary>
     /// <param name="url">The URL, relative from the root, for which the handler handles requests.</param>
     /// <param name="handler">The handler to register.</param>
+    /// <remarks>
+    /// The handler is registered for the GET method only. Requests that use any other method for the URL,
+    /// including HEAD, receive a "405 Method Not Allowed" response unless a handler is registered for that
+    /// method with <see cref="RegisterHandler(string, HttpRequestMethod, HttpRequestHandler)"/>.
+    /// </remarks>
     public virtual void RegisterHandler(string url, HttpRequestHandler handler)
     {
         this.RegisterHandler(url, HttpRequestMethod.Get, handler);
@@ -71,6 +76,12 @@ public class HttpRequestProcessor
     /// <param name="url">The URL, relative from the root, for which the handler handles requests.</param>
     /// <param name="method">The HTTP method for which the handler handles requests.</param>
     /// <param name="handler">The handler to register.</param>
+    /// <remarks>
+    /// Handlers are registered for each method individually, and registering one for GET does not also
+    /// register it for HEAD. To respond to both, register the same handler for each. The body is
+    /// automatically omitted from the response to a HEAD request. Requests that use a method with no
+    /// handler for the URL receive a "405 Method Not Allowed" response.
+    /// </remarks>
     public virtual void RegisterHandler(string url, HttpRequestMethod method, HttpRequestHandler handler)
     {
         if (url is null)
