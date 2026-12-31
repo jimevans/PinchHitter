@@ -1,5 +1,6 @@
 namespace PinchHitter;
 
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -145,6 +146,68 @@ public class ServerTests
         }
 
         await disconnectionEvent.WaitForSignalAsync();
+    }
+
+    [Theory]
+    [InlineData(typeof(InvalidOperationException))]
+    [InlineData(typeof(OperationCanceledException))]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(ObjectDisposedException))]
+    public async Task TestServerRespondsWithErrorWhenHandlerThrows(Type exceptionType)
+    {
+        Exception exception = (Exception)Activator.CreateInstance(exceptionType, "Simulated failure")!;
+        await using Server server = new();
+        await server.StartAsync();
+        ConcurrentQueue<string> connectionIds = [];
+        server.OnClientConnected.AddObserver((e) => connectionIds.Enqueue(e.ConnectionId));
+        WebResourceRequestHandler failingHandler = new("never sent");
+        failingHandler.OnRequestHandling.AddObserver((RequestHandlingEventArgs _) => throw exception);
+        server.RegisterHandler("/fail", failingHandler);
+        server.RegisterHandler("/", new WebResourceRequestHandler("hello world"));
+
+        using HttpClient client = new() { Timeout = TestSignal.Timeout };
+        using HttpResponseMessage failure = await client.GetAsync($"http://localhost:{server.Port}/fail", TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.InternalServerError, failure.StatusCode);
+        Assert.Contains($"HTTP/1.1 request failed: {exception.Message}", server.Log);
+
+        // The connection remains usable.
+        Assert.Equal("hello world", await client.GetStringAsync($"http://localhost:{server.Port}/", TestContext.Current.CancellationToken));
+        Assert.Single(connectionIds);
+    }
+
+    [Fact]
+    public async Task TestServerRejectsWebSocketConnectionWhenProcessorThrows()
+    {
+        await using Server server = new(0, new FailingRequestProcessor());
+        await server.StartAsync();
+        using ClientWebSocket socket = new();
+        socket.Options.CollectHttpResponseDetails = true;
+        await Assert.ThrowsAsync<WebSocketException>(() => socket.ConnectAsync(new Uri($"ws://localhost:{server.Port}"), TestContext.Current.CancellationToken).WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken));
+        Assert.Equal(HttpStatusCode.InternalServerError, socket.HttpStatusCode);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TestServerClosesConnectionWhenObserverThrows(bool isThrownOnConnection)
+    {
+        await using Server server = new();
+        await server.StartAsync();
+        SemaphoreSlim disconnectionEvent = new(0);
+        server.OnClientDisconnected.AddObserver((e) => { disconnectionEvent.Release(); });
+        if (isThrownOnConnection)
+        {
+            server.OnClientConnected.AddObserver((ClientConnectionEventArgs _) => throw new InvalidOperationException("Simulated failure"));
+        }
+        else
+        {
+            server.OnDataReceived.AddObserver((ServerDataReceivedEventArgs _) => throw new InvalidOperationException("Simulated failure"));
+        }
+
+        using HttpClient client = new() { Timeout = TestSignal.Timeout };
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync($"http://localhost:{server.Port}/", TestContext.Current.CancellationToken));
+        await disconnectionEvent.WaitForSignalAsync();
+        Assert.Contains("Closing connection after an error: Simulated failure", server.Log);
     }
 
     [Fact]
@@ -1801,6 +1864,11 @@ public class ServerTests
         // rather than as an ephemeral key. This is required on Windows (Schannel) for
         // SslStream.AuthenticateAsServerAsync to succeed.
         return X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pfx), password: null);
+    }
+
+    private class FailingRequestProcessor : HttpRequestProcessor
+    {
+        public override Task<HttpResponse> ProcessRequestAsync(string connectionId, HttpRequest request) => throw new InvalidOperationException("Simulated failure");
     }
 
     /// <summary>
