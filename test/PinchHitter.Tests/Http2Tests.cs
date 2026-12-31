@@ -431,6 +431,43 @@ public class Http2Tests
     }
 
     [Fact]
+    public async Task TestServerSendsNothingAfterConnectionError()
+    {
+        // The response to a request becomes ready once the server has reported the error, and the server does not
+        // close the connection until it has either sent or abandoned that response.
+        TaskCompletionSource requestStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource errorReported = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource responseSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ServerTests.ReadTrackingTestServer? server = null;
+        server = new()
+        {
+            Protocols = HttpProtocols.Http1AndHttp2,
+            OnWritten = (data) =>
+            {
+                (data[3] == GoAway ? errorReported : errorReported.Task.IsCompleted ? responseSent : null)?.TrySetResult();
+                return Task.CompletedTask;
+            },
+            OnClosing = () => Task.WaitAny(responseSent.Task, WaitForLogAsync(server!, "HTTP/2 response abandoned because the connection is closing")),
+        };
+        await using ServerTests.ReadTrackingTestServer disposableServer = server;
+        WebResourceRequestHandler handler = new("hello world");
+        handler.OnRequestHandling.AddObserver(async (_) =>
+        {
+            requestStarted.SetResult();
+            await errorReported.Task;
+        });
+        server.RegisterHandler("/", handler);
+        await server.StartAsync();
+        using Http2TestClient client = await ConnectAsync(server, CreateRequestFrame(1, "GET", "/"));
+        await requestStarted.Task.WaitAsync(TestSignal.Timeout, TestContext.Current.CancellationToken);
+
+        // The header block refers to a header that does not exist.
+        await client.SendAsync(CreateFrame(Headers, EndHeaders | EndStream, 3, 0xBE));
+        await AssertConnectionErrorAsync(client, CompressionError);
+        Assert.False(responseSent.Task.IsCompleted);
+    }
+
+    [Fact]
     public async Task TestServerDoesNotAddHeaderLargerThanTable()
     {
         // The table is reduced to hold nothing, so the header is used but cannot be referred to later.
