@@ -44,6 +44,9 @@ internal sealed class Http2Session
     private readonly Dictionary<int, Http2Stream> openStreams = [];
     private readonly Dictionary<int, Task> requestTasks = [];
     private int headerBlockStreamId = NoStream;
+
+    // Used only while holding the write semaphore.
+    private bool isGoAwaySent;
     private bool headerBlockEndsStream = false;
     private int lastStreamId = 0;
     private long connectionSendWindow = DefaultWindowSize;
@@ -602,6 +605,16 @@ internal sealed class Http2Session
         await this.writeSemaphore.WaitAsync().ConfigureAwait(false);
         try
         {
+            if (this.isGoAwaySent)
+            {
+                this.CloseAllStreams();
+                await this.onLogMessage("HTTP/2 response abandoned because the connection is closing").ConfigureAwait(false);
+                return false;
+            }
+
+            // Nothing can follow this frame, because the connection is closed once it is sent. Requests
+            // that are still being processed can try to send their responses in the meantime.
+            this.isGoAwaySent = frames[0].Type == Http2FrameType.GoAway;
             await this.clientStream.WriteAsync(data, 0, data.Length).ConfigureAwait(false);
             await this.clientStream.FlushAsync().ConfigureAwait(false);
             return true;

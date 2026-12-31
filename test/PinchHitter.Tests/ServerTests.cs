@@ -2390,6 +2390,11 @@ public class ServerTests
         public Func<byte[], Task> OnWritten { get; init; } = _ => Task.CompletedTask;
 
         /// <summary>
+        /// Gets a function called when the server closes the connection. It can delay the server.
+        /// </summary>
+        public Action OnClosing { get; init; } = () => { };
+
+        /// <summary>
         /// Waits until the server has processed the given number of bytes and asked for more.
         /// </summary>
         public async Task WaitForReadAfterAsync(int byteCount)
@@ -2400,13 +2405,13 @@ public class ServerTests
 
         protected override Task<Stream> UpgradeSslStreamAsync(Stream innerStream, X509Certificate2 certificate)
         {
-            ReadTrackingStream stream = new(innerStream, this.OnWritten);
+            ReadTrackingStream stream = new(innerStream, this.OnWritten, this.OnClosing);
             this.streamCreated.SetResult(stream);
             return Task.FromResult<Stream>(stream);
         }
     }
 
-    private class ReadTrackingStream(Stream innerStream, Func<byte[], Task> onWritten) : Stream
+    private class ReadTrackingStream(Stream innerStream, Func<byte[], Task> onWritten, Action onClosing) : Stream
     {
         private readonly object waitLock = new();
         private readonly List<(int ByteCount, TaskCompletionSource Reached)> waits = [];
@@ -2480,6 +2485,7 @@ public class ServerTests
         {
             if (disposing)
             {
+                onClosing();
                 innerStream.Dispose();
             }
 
