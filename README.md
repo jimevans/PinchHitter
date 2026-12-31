@@ -216,7 +216,7 @@ also builds assemblies targeting each version of .NET that is in support under M
 removed when a version goes out of support.
 
 ### Building and Testing
-Building the repository requires the .NET 11 SDK.
+Building the repository requires the .NET 11 SDK. Running all of the tests also requires the .NET 10 runtime.
 
 To build the library, after cloning the repository, execute the following in a terminal window
 in the root of your clone:
@@ -227,12 +227,15 @@ To run the project unit tests, execute the following in a terminal window:
 
     dotnet test
 
-There are three projects in this repository:
+There are four projects in this repository:
 * src/PinchHitter/PinchHitter.csproj - The main library source code
 * src/PinchHitter.Client/PinchHitter.Client.csproj - A console application used as a "playground"
 for practice using the library. Changes to this project are not canonical at this time, and this
 project should not be viewed as having desirable coding practices.
-* test/PinchHitter.Tests/PinchHitter.Tests.csproj - The unit tests for the main library
+* test/PinchHitter.Tests/PinchHitter.Tests.csproj - The unit tests for the main library, which run against its
+.NET 10 and .NET 11 builds
+* test/PinchHitter.NetStandard.Tests/PinchHitter.NetStandard.Tests.csproj - Runs the same unit tests against the
+.NET Standard 2.0 build of the main library. It contains no tests of its own.
 
 [Visual Studio Code](https://code.visualstudio.com/) is the preferred IDE for development of this library.
 It can be used across multiple operating systems, and there should be nothing platform-specific in the
@@ -251,9 +254,8 @@ is mostly prohibited, and will only be allowed on a very strictly reviewed case-
 The project uses [GitHub Actions](https://github.com/jimevans/PinchHitter/actions) for continuous
 integration (CI). Code coverage statistics are generated and gathered by
 [Coverlet](https://www.nuget.org/packages/coverlet.MTP/), and uploaded to
-[coveralls.io](https://coveralls.io/github/jimevans/PinchHitter?branch=main). PRs for which
-the code coverage drops from the current percentage on the `main` branch will need to be carefully
-reviewed.
+[coveralls.io](https://coveralls.io/github/jimevans/PinchHitter?branch=main). The CI build fails unless the
+tests cover 100% of the lines, branches, and methods of every build of the library.
 
 Some useful plugins in your Visual Studio Code environment for this project are:
 * [C# Dev Kit](https://marketplace.visualstudio.com/items?itemName=ms-dotnettools.csdevkit):
