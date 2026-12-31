@@ -180,6 +180,30 @@ public class Http2Tests
 #endif
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+#if !LIBRARY_NETSTANDARD2_0
+    [InlineData(true, true)]
+#endif
+    public async Task TestRequestUriMatchesUriUsedByClient(bool isSecure, bool isHttp2)
+    {
+        await using Server server = isSecure ? await StartSecureServerAsync(HttpProtocols.Http1AndHttp2) : await StartServerAsync(HttpProtocols.Http1AndHttp2);
+        WebResourceRequestHandler handler = new("hello world");
+        Uri? requestUri = null;
+        handler.OnRequestHandling.AddObserver(e => { requestUri = e.Uri; });
+        server.RegisterHandler("/path", handler);
+
+        using HttpClient client = CreateHttp2Client();
+        client.DefaultRequestVersion = isHttp2 ? HttpVersion.Version20 : HttpVersion.Version11;
+        Uri uri = new($"{(isSecure ? "https" : "http")}://localhost:{server.Port}/path?q=1");
+        using HttpResponseMessage response = await client.GetAsync(uri, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(client.DefaultRequestVersion, response.Version);
+        Assert.Equal(uri, requestUri);
+    }
+
+    [Theory]
     [InlineData(HttpProtocols.Http1)]
     [InlineData(HttpProtocols.Http1AndHttp2)]
     public async Task TestClientCanNegotiateHttp1OverTls(HttpProtocols protocols)

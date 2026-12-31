@@ -21,6 +21,7 @@ internal class ClientConnection
     private readonly int bufferSize;
     private readonly HttpRequestProcessor httpProcessor;
     private readonly HttpProtocols protocols;
+    private readonly bool isSecure;
     private readonly ServerObservableEventSource<ClientConnectionEventArgs> onStartingEvent = new();
     private readonly ServerObservableEventSource<ClientConnectionEventArgs> onStoppedEvent = new();
     private readonly ServerObservableEventSource<ClientConnectionDataReceivedEventArgs> onDataReceivedEvent = new();
@@ -46,13 +47,15 @@ internal class ClientConnection
     /// <param name="httpProcessor">An HttpRequestProcessor used to process HTTP requests.</param>
     /// <param name="bufferSize">The size of the buffer used for socket communication.</param>
     /// <param name="protocols">The versions of the HTTP protocol that the client can use.</param>
-    internal ClientConnection(Stream clientStream, HttpRequestProcessor httpProcessor, int bufferSize, HttpProtocols protocols)
+    /// <param name="isSecure">A value indicating whether the connection is secured with SSL/TLS.</param>
+    internal ClientConnection(Stream clientStream, HttpRequestProcessor httpProcessor, int bufferSize, HttpProtocols protocols, bool isSecure)
     {
         this.clientStream = clientStream;
         this.cancellationTokenSource.Token.Register(this.clientStream.Close);
         this.bufferSize = bufferSize;
         this.httpProcessor = httpProcessor;
         this.protocols = protocols;
+        this.isSecure = isSecure;
     }
 
     /// <summary>
@@ -256,6 +259,7 @@ internal class ClientConnection
                             this.clientStream,
                             this.httpProcessor,
                             this.connectionId,
+                            this.isSecure,
                             this.NotifyHttp2RequestReceivedAsync,
                             this.NotifyDataSentAsync,
                             this.LogMessageAsync);
@@ -347,7 +351,7 @@ internal class ClientConnection
             // the expected response in ProcessHttpRequest.
             string rawRequest = Encoding.UTF8.GetString(buffer, 0, receivedLength);
             await this.NotifyDataReceivedAsync(receivedLength, rawRequest).ConfigureAwait(false);
-            _ = HttpRequest.TryParse(rawRequest, out HttpRequest request);
+            _ = HttpRequest.TryParse(rawRequest, this.isSecure, out HttpRequest request);
             HttpResponse response;
             try
             {
