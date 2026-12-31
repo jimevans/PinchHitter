@@ -7,6 +7,7 @@ namespace PinchHitter;
 
 using System.Text;
 using System.Text.RegularExpressions;
+using PinchHitter.Internal;
 
 /// <summary>
 /// Represents the data of an HTTP request.
@@ -76,8 +77,7 @@ public class HttpRequest
     {
         get
         {
-            return this.headers.ContainsKey("Connection") && this.headers["Connection"].Contains("Upgrade") &&
-                this.headers.ContainsKey("Upgrade") && this.headers["Upgrade"].Contains("websocket") &&
+            return this.headers.HasToken("Connection", "Upgrade") && this.headers.HasToken("Upgrade", "websocket") &&
                 this.headers.ContainsKey("Sec-WebSocket-Key") && this.headers["Sec-WebSocket-Key"].Count > 0;
         }
     }
